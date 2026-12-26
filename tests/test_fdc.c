@@ -1,1 +1,49 @@
-[object Object]
+/* test_fdc.c — WD1772 + DMA read sector from a .ST image */
+#include "machine.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
+
+int main(void) {
+    /* build a 720KB .ST image: sector 1 (track 0, side 0, sector 1) filled with 0x5A */
+    const char *path = "/tmp/test_fdc.st";
+    FILE *f = fopen(path, "wb");
+    uint8_t sector[512];
+    memset(sector, 0x5A, sizeof sector);
+    long total = 80 * 1 * 9 * 512;
+    uint8_t zero[512] = {0};
+    for (long i = 0; i < total / 512; i++) {
+        if (i == 0) fwrite(sector, 1, 512, f); /* sector 1 = offset 0 */
+        else fwrite(zero, 1, 512, f);
+    }
+    fclose(f);
+
+    Machine *m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    uint16_t nop[] = { 0x4E71 };
+    bus_write16(m, 0x1000, nop[0]);
+    machine_reset(m);
+    CHECK(fdc_open_image(m, 0, path) == 0);
+
+    /* emulate TOS-style access: select track/sector regs, issue READ SECTOR (0x80),
+       with DMA addr = 0x4000, then let DMA fill memory */
+    Fdc *fd = &m->fdc;
+    fdc_write(m, 0xFF8609, 1 << 3); fdc_write(m, 0xFF8606, 0);    /* track = 0 */
+    fdc_write(m, 0xFF8609, 2 << 3); fdc_write(m, 0xFF8606, 1);    /* sector = 1 */
+    fd->dma_addr = 0x4000;
+    fdc_write(m, 0xFF8609, 0);                                    /* cmd_sel = 0 */
+    fdc_write(m, 0xFF8606, 0x80); /* READ SECTOR (single) */
+    machine_run(m, 100000); /* plenty for 512 bytes * 8 cycles + overhead */
+    CHECK(bus_read8(m, 0x4000) == 0x5A);
+    CHECK(bus_read8(m, 0x4000 + 511) == 0x5A);
+    CHECK(fd->irq == 1);
+
+    machine_destroy(m);
+    remove(path);
+    if (failures == 0) printf("test_fdc: ALL PASS\n");
+    return failures ? 1 : 0;
+}

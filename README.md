@@ -1,1 +1,82 @@
-[object Object]
+# Atari ST Emulator (work in progress)
+
+A from-scratch emulator core for a stock Atari 520ST/1040ST, implemented in C11
+per [docs/atari-st-emulator-design-spec.md](docs/atari-st-emulator-design-spec.md).
+
+## Status
+
+Implemented and unit-tested:
+
+- **MC68000 CPU core** — full base instruction set (data movement, arithmetic,
+  logic, shifts/rotates, bit ops, branches, DBcc/Scc, MOVEM, MOVEP-less,
+  exceptions incl. line-A/line-F, interrupt sampling with autovector/MFP
+  vector acknowledge, STOP/RTE/RTS/RTR, privilege checks)
+- **Bus + MMIO** — RAM up to 4 MB, TOS ROM window at `0xFC0000`, cartridge at
+  `0xFA0000`, I/O page at `0xFF8000`
+- **Shifter/GLUE video** — low/mid/high-res rendering, 16-entry 12-bit palette,
+  PAL 313-line / NTSC 263-line frames at 512 cycles/line, HBL (IPL 2, `$68`)
+  and VBL (IPL 4, `$70`) autovector pulses, RGBA framebuffer
+- **MFP 68901** — timers A–D with prescalers, GPIP lines, IER/IPR/IMR/ISR,
+  vector base `$40` (Timer C 200 Hz = `$114`, FDC = `$11C`, ACIA = `$118`,
+  Blitter done = `$10C`), level-6 IRQ with IACK vector
+- **YM2149 PSG** — 3 tone + noise + envelope, AY logarithmic DAC table,
+  per-frame sample buffer with host callback
+- **WD1772 + DMA floppy** — type I/II commands, sector read/write via DMA
+  against `.ST` images (A:/B:), ACSI hard-disk stub
+- **IKBD** — 6850 ACIA at `0xFFFC00`, key/mouse/joystick injection, GPIP4 IRQ
+- **Blitter** — functional copy with done interrupt on GPIP3
+- **Headless host** — loads flat binaries or TOS ROM images, runs N frames or
+  N cycles, dumps framebuffer to PPM and audio to raw s16le
+
+## Build & test
+
+```sh
+make          # builds build/st-emu (auto-detects arm64 Apple Silicon)
+make test     # builds and runs all unit/integration tests
+```
+
+### Apple Silicon optimization
+
+On arm64 the Makefile builds with `-O3 -flto -mcpu=apple-m1 -mtune=<host>`
+(e.g. `-mtune=apple-m4` on an M4). On top of that:
+
+- **Computed-goto dispatch** in the 68000 interpreter (GCC/clang labels-as-values)
+- **Bulk peripheral advance** — devices advance once per instruction instead of
+  per CPU cycle (line-granular video, fractional-clock MFP, batched PSG)
+- **NEON `vtbl` renderer** — low-res scanlines convert 16 pixels per 4 `vtbl`
+  lookups against a 64-byte RGBA palette table (scalar fallback elsewhere)
+- Central `machine_update_ipl()` keeps interrupt aggregation cheap
+
+Benchmark (`./build/st-emu --bench 500000000`, DBRA stress loop on an M4):
+**~360 emulated MHz ≈ 45× realtime** (vs ~223 MHz for a plain `-O2` build).
+
+## Run
+
+```sh
+./build/st-emu --pal --ram 1024 --rom tos.img --floppy0 disk.st --frames 100 --ppm frame.ppm
+./build/st-emu --bin myprog.bin --load 0 --frames 3 --ppm frame.ppm   # flat binary at 0
+```
+
+Options: `--pal/--ntsc`, `--ram KB`, `--rom FILE`, `--bin FILE --load ADDR`,
+`--floppy0/--floppy1 FILE`, `--hd FILE`, `--frames N`, `--cycles N`,
+`--ppm FILE`, `--audio FILE`.
+
+## Layout
+
+```
+src/m68k_core.c  src/m68k_ops.c   68000 CPU
+src/bus.c        src/io.c        memory map + I/O dispatch
+src/machine.c                   scheduler + run loop
+src/shifter.c    src/mfp.c       video, MFP
+src/psg.c        src/fdc.c       sound, floppy/ACSI
+src/ikbd.c       src/blitter.c   input, blitter
+src/main.c                      headless host
+tests/                          unit + integration tests
+```
+
+## Known limitations
+
+- No real TOS ROM is bundled (copyright); boot-test with your own TOS image.
+- FDC timing is functional, not cycle-exact (no `.STX`/fuzzy-sector support yet).
+- CPU cycle counts are approximate per-instruction, not per-bus-cycle exact.
+- No GUI frontend yet — headless only (PPM/raw audio out).

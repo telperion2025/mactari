@@ -1,1 +1,86 @@
-[object Object]
+/* machine.h — central machine state for the Atari ST emulator */
+#ifndef MACHINE_H
+#define MACHINE_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+
+#define RAM_MAX   (4u * 1024u * 1024u)
+#define ROM_SIZE  (256u * 1024u)
+#define FB_WIDTH  640
+#define FB_HEIGHT 400
+
+typedef struct Machine Machine;
+
+/* ---- bus interface (implemented in bus.c) ---- */
+uint8_t  bus_read8 (Machine *m, uint32_t addr);
+uint16_t bus_read16(Machine *m, uint32_t addr);
+uint32_t bus_read32(Machine *m, uint32_t addr);
+void bus_write8 (Machine *m, uint32_t addr, uint8_t v);
+void bus_write16(Machine *m, uint32_t addr, uint16_t v);
+void bus_write32(Machine *m, uint32_t addr, uint32_t v);
+
+/* ---- I/O page (io.c) ---- */
+uint8_t  io_read8(Machine *m, uint32_t addr);
+uint16_t io_read16(Machine *m, uint32_t addr);
+void io_write8(Machine *m, uint32_t addr, uint8_t v);
+void io_write16(Machine *m, uint32_t addr, uint16_t v);
+
+/* ---- scheduler: events keyed in CPU cycles ---- */
+typedef void (*event_fn)(Machine *m, int data);
+void sched_reset(Machine *m);
+void sched_add(Machine *m, uint64_t cycle, event_fn fn, int data);
+void sched_run_due(Machine *m); /* run events due at m->cycles */
+
+/* ---- devices ---- */
+#include "m68k.h"
+#include "shifter.h"
+#include "mfp.h"
+#include "psg.h"
+#include "fdc.h"
+#include "ikbd.h"
+#include "blitter.h"
+
+struct Machine {
+    uint64_t cycles;          /* total CPU cycles elapsed */
+    uint8_t *ram;             /* RAM_MAX bytes */
+    uint32_t ram_size;
+    uint8_t  rom[ROM_SIZE];   /* TOS image */
+    uint32_t rom_size;        /* actual image size */
+    uint32_t rom_base;        /* 0xFC0000 (192K) or 0xE00000 (256K) */
+    int      rom_loaded;
+    int      machine_pal;     /* 1 = PAL 50Hz, 0 = NTSC 60Hz */
+    int      low_rom_overlay; /* 1 until first write to 0x000000-0x000007 */
+
+    M68k     cpu;
+    Shifter  shifter;
+    Mfp      mfp;
+    Psg      psg;
+    Fdc      fdc;
+    Ikbd     ikbd;
+    Blitter  blitter;
+
+    /* event queue */
+    struct { uint64_t cycle; event_fn fn; int data; } ev[256];
+    int ev_count;
+
+    /* host hooks */
+    void (*frame_done)(Machine *m);     /* called at end of video frame */
+    void (*audio_samples)(Machine *m, const int16_t *buf, int n);
+    FILE *log;
+    int trace;
+};
+
+Machine *machine_create(int pal, uint32_t ram_size);
+void     machine_destroy(Machine *m);
+void     machine_reset(Machine *m);
+/* run until at least `cycles` CPU cycles have elapsed */
+void     machine_run(Machine *m, uint64_t cycles);
+/* run one video frame worth of cycles */
+int      machine_run_frame(Machine *m);
+
+uint32_t machine_frame_cycles(const Machine *m); /* CPU cycles per frame */
+void machine_update_ipl(Machine *m); /* recompute IPL lines from all sources */
+
+#endif
