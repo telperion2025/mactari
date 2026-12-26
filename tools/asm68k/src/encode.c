@@ -204,18 +204,23 @@ int parse_ea(Asm *a, const char *operand, EA *e) {
     int r = parse_regname(buf, &is_addr);
     if (r >= 0) { e->mode = is_addr ? 1 : 0; e->reg = r; return 0; }
 
-    /* -(An) */
+    /* -(An) / -(sp) */
     if (buf[0] == '-' && buf[1] == '(') {
         if ((buf[2] == 'a' || buf[2] == 'A') && buf[3] >= '0' && buf[3] <= '7' &&
             buf[4] == ')' && buf[5] == 0) {
             e->mode = 4; e->reg = buf[3] - '0';
             return 0;
         }
+        if ((buf[2] == 's' || buf[2] == 'S') && (buf[3] == 'p' || buf[3] == 'P') &&
+            buf[4] == ')' && buf[5] == 0) {
+            e->mode = 4; e->reg = 7;
+            return 0;
+        }
         asm_error(a, "bad operand '%s' (expected -(aN))", buf);
         return -1;
     }
 
-    /* (An) / (An)+ */
+    /* (An) / (An)+ / (sp) / (sp)+ */
     if (buf[0] == '(' && (buf[1] == 'a' || buf[1] == 'A') &&
         buf[2] >= '0' && buf[2] <= '7') {
         if (buf[3] == ')' && buf[4] == 0) {
@@ -224,6 +229,11 @@ int parse_ea(Asm *a, const char *operand, EA *e) {
         if (buf[3] == ')' && buf[4] == '+' && buf[5] == 0) {
             e->mode = 3; e->reg = buf[2] - '0'; return 0;
         }
+    }
+    if (buf[0] == '(' && (buf[1] == 's' || buf[1] == 'S') &&
+        (buf[2] == 'p' || buf[2] == 'P')) {
+        if (buf[3] == ')' && buf[4] == 0) { e->mode = 2; e->reg = 7; return 0; }
+        if (buf[3] == ')' && buf[4] == '+' && buf[5] == 0) { e->mode = 3; e->reg = 7; return 0; }
     }
 
     /* general form: expr(base[,index]) — find the last '(' */
@@ -435,10 +445,10 @@ static void emit_branch(Asm *a, int cc, const char *target, int short_form,
     uint32_t instr = a->pc;
     int64_t disp = ev.value - (int64_t)(instr + 2);
     int resolved = pcrel_resolved(a, &ev);
-    /* -O: no explicit suffix -> pick the short form whenever it fits */
+    /* -O: no explicit suffix -> relax to the short form.  All passes use
+       the same rule so sizes stay stable; the emit pass range-checks. */
     if (a->optimize && !explicit_suffix)
-        short_form = (!a->ctx.undefined && resolved &&
-                      disp >= -128 && disp <= 127 && disp != 0);
+        short_form = 1;
     if (short_form) {
         if (a->emit && !a->ctx.undefined && resolved &&
             (disp < -128 || disp > 127 || disp == 0))
@@ -599,23 +609,24 @@ static int enc_addq_subq(Asm *a, int is_sub, const char *suf, char **ops, int no
 
 static int enc_immediate(Asm *a, uint16_t base, const char *name,
                          const char *suf, char **ops, int nops) {
+    /* ori/andi/eori to CCR / SR: fixed opcodes, byte immediate in a word */
+    if (nops == 2 && (base == 0x0000 || base == 0x0200 || base == 0x0A00) &&
+        (ci_eq(ops[1], "ccr") || ci_eq(ops[1], "sr"))) {
+        int is_sr = ci_eq(ops[1], "sr");
+        if (suf && *suf && !ci_eq(suf, "w")) {
+            asm_error(a, "%s to %s requires .w", name, ops[1]);
+            return -1;
+        }
+        EA imm;
+        if (parse_ea(a, ops[0], &imm) != 0) return -1;
+        if (!imm.is_imm) { asm_error(a, "%s source must be immediate", name); return -1; }
+        out16(a, (uint16_t)(base | (is_sr ? 0x0040 : 0x0000) | 0x003C));
+        emit_imm(a, &imm, 2);
+        return 0;
+    }
     int size = size_from_suffix(a, suf, 0);
     if (size < 0) return -1;
     if (nops != 2) { asm_error(a, "%s expects #imm,<ea>", name); return -1; }
-    /* ori/andi/eori to CCR / SR: fixed opcodes, byte immediate in a word */
-    if (base == 0x0000 || base == 0x0200 || base == 0x0A00) {
-        int is_ccr = ci_eq(ops[1], "ccr"), is_sr = ci_eq(ops[1], "sr");
-        if (is_ccr || is_sr) {
-            if (size != 2) { asm_error(a, "%s to %s requires .w", name, ops[1]); return -1; }
-            EA imm;
-            if (parse_ea(a, ops[0], &imm) != 0) return -1;
-            if (!imm.is_imm) { asm_error(a, "%s source must be immediate", name); return -1; }
-            uint16_t op = (uint16_t)(base | (is_sr ? 0x0040 : 0x0000) | 0x003C);
-            out16(a, op);
-            emit_imm(a, &imm, 2);
-            return 0;
-        }
-    }
     EA imm, ea;
     if (parse_ea(a, ops[0], &imm) != 0) return -1;
     if (parse_ea(a, ops[1], &ea) != 0) return -1;
@@ -951,7 +962,7 @@ static int enc_chk(Asm *a, const char *suf, char **ops, int nops) {
     EA src, dn;
     if (parse_ea(a, ops[0], &src) != 0) return -1;
     if (parse_ea(a, ops[1], &dn) != 0) return -1;
-    if (!ea_is_data(&src)) { asm_error(a, "chk: bad source addressing mode"); return -1; }
+    if (!ea_is_data(&src) || src.is_imm) { asm_error(a, "chk: bad source addressing mode"); return -1; }
     if (dn.mode != 0) { asm_error(a, "chk: destination must be a data register"); return -1; }
     /* the emulator (like the real 68000) can only decode chk.l with Dn/abs.w */
     if (size == 4 && !(src.mode == 0 || (src.mode == 7 && src.reg == 0)))
@@ -968,7 +979,7 @@ static int enc_muldiv(Asm *a, uint16_t base, const char *name, char **ops, int n
     EA src, dn;
     if (parse_ea(a, ops[0], &src) != 0) return -1;
     if (parse_ea(a, ops[1], &dn) != 0) return -1;
-    if (!ea_is_data(&src)) { asm_error(a, "%s: bad source addressing mode", name); return -1; }
+    if (!ea_is_data(&src) || src.is_imm) { asm_error(a, "%s: bad source addressing mode", name); return -1; }
     if (dn.mode != 0) { asm_error(a, "%s: destination must be a data register", name); return -1; }
     out16(a, (uint16_t)(base | (dn.reg << 9) | (src.mode << 3) | src.reg));
     ea_emit(a, &src, 2);

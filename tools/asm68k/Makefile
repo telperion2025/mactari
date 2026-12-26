@@ -39,6 +39,9 @@ build/vbl_demo.bin: examples/vbl_demo.s build/asm68k
 build/vbl_count.bin: examples/vbl_count.s build/asm68k
 	./build/asm68k -o $@ -l build/vbl_count.lst $<
 
+build/selftest.bin: examples/selftest.s build/asm68k
+	./build/asm68k -O -o $@ -l build/selftest.lst $<
+
 EMU_OBJS := $(filter-out $(EMU_DIR)/build/main.o,$(wildcard $(EMU_DIR)/build/*.o))
 
 build/test_emulator: tests/test_emulator.c build/vbl_demo.bin $(EMU_DIR)/build/st-emu
@@ -47,9 +50,13 @@ build/test_emulator: tests/test_emulator.c build/vbl_demo.bin $(EMU_DIR)/build/s
 build/test_emulator_vbl: tests/test_emulator_vbl.c build/vbl_count.bin $(EMU_DIR)/build/st-emu
 	$(CC) $(CFLAGS) -I$(EMU_DIR)/include -o $@ tests/test_emulator_vbl.c $(EMU_OBJS)
 
-integration: build/test_emulator build/test_emulator_vbl
+build/test_emulator_selftest: tests/test_emulator_selftest.c build/selftest.bin $(EMU_DIR)/build/st-emu
+	$(CC) $(CFLAGS) -I$(EMU_DIR)/include -o $@ tests/test_emulator_selftest.c $(EMU_OBJS)
+
+integration: build/test_emulator build/test_emulator_vbl build/test_emulator_selftest
 	./build/test_emulator
 	./build/test_emulator_vbl
+	./build/test_emulator_selftest
 
 clean:
 	rm -rf build

@@ -124,15 +124,21 @@ void m68k_reset(M68k *c, Machine *m) {
     c->sr = 0x2700; /* supervisor, IPL 7 */
     c->ssp = m68k_read32(c, 0);
     c->usp = c->ssp;
+    c->a[7] = c->ssp;
     c->pc = m68k_read32(c, 4);
     c->cycles = 0;
 }
 
 void m68k_set_ipl(M68k *c, int level) { c->ipl = level & 7; }
 
+/* A7 aliases the active stack pointer (SSP in supervisor mode, USP else) */
+static void sync_a7_in(M68k *c)  { if (c->sr & SR_S) c->a[7] = c->ssp; else c->a[7] = c->usp; }
+static void sync_a7_out(M68k *c) { if (c->sr & SR_S) c->ssp = c->a[7]; else c->usp = c->a[7]; }
+
 /* ---------- main step ---------- */
 int m68k_step(M68k *c) {
     if (c->halted) { add_cycles(c, 4); return 4; }
+    sync_a7_in(c);
 
     /* interrupt sampling at instruction boundary */
     int level = c->ipl;
@@ -154,6 +160,7 @@ int m68k_step(M68k *c) {
         if (c->m && level == 4) c->m->shifter.vbl_pending = 0;
         if (c->m) machine_update_ipl(c->m);
         add_cycles(c, 44); /* interrupt entry */
+        sync_a7_out(c);
         return 44;
     }
 
@@ -168,6 +175,7 @@ int m68k_step(M68k *c) {
     uint16_t op = m68k_fetch16(c);
     m68k_decode_ops(c, op);
     (void)pc_before;
+    sync_a7_out(c);
     return 0;
 }
 

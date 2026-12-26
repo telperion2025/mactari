@@ -722,8 +722,13 @@ static void op_misc(M68k *c, uint16_t op) {
             }
             return;
         }
-        Ea e = EA(mode, reg, size);
-        uint32_t addr = e.addr;
+        /* NB: do not use EA() here — mode 3 postincrement would advance An
+           by one element at decode time; MOVEM advances by the total */
+        uint32_t addr = c->a[reg];
+        if (mode != 3 && mode != 4) {
+            Ea e = EA(mode, reg, size);
+            addr = e.addr;
+        }
         if (!dir) {                    /* reg -> mem: mask bit i = D(i)/A(i-8) */
             for (int i = 0; i < 16; i++) {
                 if (!(mask & (1u << i))) continue;
@@ -732,6 +737,7 @@ static void op_misc(M68k *c, uint16_t op) {
                 else           m68k_write32(c, addr, v);
                 addr += size;
             }
+            if (mode == 3) c->a[reg] = addr; /* postincrement: total advance */
         } else {                       /* mem -> reg */
             for (int i = 0; i < 16; i++) {
                 if (!(mask & (1u << i))) continue;
@@ -741,6 +747,7 @@ static void op_misc(M68k *c, uint16_t op) {
                 if (i < 8) c->d[i] = v; else c->a[i - 8] = v;
             }
         }
+        if (mode == 3) c->a[reg] = addr; /* postincrement: total advance */
         return;
     }
     /* ILLEGAL */

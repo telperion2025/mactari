@@ -157,6 +157,89 @@ int main(void) {
     CASE("st",    "st d7\n", 0x50, 0xC7);
     CASE("scc",   "scc $1234\n", 0x54, 0xF8, 0x12, 0x34);
 
+    /* --- milestone 2: shifts / rotates --- */
+    CASE("asl.w d1,d0",  "asl.w d1,d0\n", 0xE3, 0x60);
+    CASE("asl #3,d2",    "asl #3,d2\n", 0xE7, 0x42);
+    CASE("lsr.l #4,d2",  "lsr.l #4,d2\n", 0xE8, 0x8A);
+    CASE("asr.b #8,d0",  "asr.b #8,d0\n", 0xE0, 0x00);
+    CASE("rol.w d0,d1",  "rol.w d0,d1\n", 0xE1, 0x79);
+    CASE("asl (a1)",     "asl (a1)\n", 0xE1, 0xD1);
+    CASE("roxr (a0)",    "roxr (a0)\n", 0xE4, 0xD0);
+
+    /* --- movem --- */
+    CASE("movem.l all -(sp)", "movem.l d0-d7/a0-a7,-(sp)\n",
+         0x48, 0xE7, 0xFF, 0xFF);
+    CASE("movem.l d0 -(sp)",  "movem.l d0,-(sp)\n", 0x48, 0xE7, 0x80, 0x00);
+    CASE("movem.l (sp)+ all", "movem.l (sp)+,d0-d7/a0-a7\n",
+         0x4C, 0xDF, 0xFF, 0xFF);
+    CASE("movem.w d0-d1,(a0)", "movem.w d0-d1,(a0)\n", 0x48, 0x90, 0x00, 0x03);
+
+    /* --- bit ops --- */
+    CASE("btst d0,d1",   "btst d0,d1\n", 0x01, 0x01);
+    CASE("bchg d2,d3",   "bchg d2,d3\n", 0x05, 0x43);
+    CASE("bclr d1,(a1)", "bclr d1,(a1)\n", 0x03, 0x91);
+    CASE("bset #5,(a0)", "bset #5,(a0)\n", 0x08, 0xD0, 0x00, 0x05);
+    CASE("btst #3,d0",   "btst #3,d0\n", 0x08, 0x00, 0x00, 0x03);
+    CASE("btst #7,(a0)+", "btst #7,(a0)+\n", 0x08, 0x18, 0x00, 0x07);
+
+    /* --- BCD / addx / subx / cmpm / chk / mul / div --- */
+    CASE("abcd d0,d1",      "abcd d0,d1\n", 0xC3, 0x00);
+    CASE("abcd -(a0),-(a1)", "abcd -(a0),-(a1)\n", 0xC3, 0x08);
+    CASE("sbcd d2,d3",      "sbcd d2,d3\n", 0x87, 0x02);
+    CASE("nbcd d0",         "nbcd d0\n", 0x48, 0x00);
+    CASE("addx.w d0,d1",    "addx.w d0,d1\n", 0xD3, 0x40);
+    CASE("subx.l -(a0),-(a1)", "subx.l -(a0),-(a1)\n", 0x93, 0x88);
+    CASE("cmpm.b (a0)+,(a1)+", "cmpm.b (a0)+,(a1)+\n", 0xB2, 0x08);
+    CASE("cmpm.l (a2)+,(a3)+", "cmpm.l (a2)+,(a3)+\n", 0xB6, 0x8A);
+    CASE("chk d0,d1",       "chk d0,d1\n", 0x43, 0x80);
+    CASE("chk.l d2,d0",     "chk.l d2,d0\n", 0x41, 0xC2);
+    CASE("mulu d0,d1",      "mulu d0,d1\n", 0xC2, 0xC0);
+    CASE("muls (a0),d3",    "muls (a0),d3\n", 0xC7, 0xD0);
+    CASE("divu d1,d2",      "divu d1,d2\n", 0x84, 0xC1);
+    CASE("divs (a0),d0",    "divs (a0),d0\n", 0x81, 0xD0);
+
+    /* --- exg / link / unlk / pea / tas / move usp / ccr-sr --- */
+    CASE("exg d0,d1",  "exg d0,d1\n", 0xC3, 0x08);
+    CASE("exg a0,a1",  "exg a0,a1\n", 0xC3, 0x09);
+    CASE("exg d0,a1",  "exg d0,a1\n", 0xC3, 0x11);
+    CASE("link a6,#-8", "link a6,#-8\n", 0x4E, 0x56, 0xFF, 0xF8);
+    CASE("unlk a6",    "unlk a6\n", 0x4E, 0x5E);
+    CASE("pea (a0)",   "pea (a0)\n", 0x48, 0x50);
+    CASE("tas d0",     "tas d0\n", 0x4A, 0xC0);
+    CASE("move.l usp,a0", "move.l usp,a0\n", 0x4E, 0x68);
+    CASE("move.l a0,usp", "move.l a0,usp\n", 0x4E, 0x60);
+    CASE("ori #7,ccr", "ori #7,ccr\n", 0x00, 0x3C, 0x00, 0x07);
+    CASE("andi #255,sr", "andi #255,sr\n", 0x02, 0x7C, 0x00, 0xFF);
+    CASE("eori #1,ccr", "eori #1,ccr\n", 0x0A, 0x3C, 0x00, 0x01);
+
+    /* --- directives: dcb / align / cnop --- */
+    CASE("dcb.b 4,$FF", "dcb.b 4,$FF\n", 0xFF, 0xFF, 0xFF, 0xFF);
+    CASE("dcb.w 2,$1234", "dcb.w 2,$1234\n", 0x12, 0x34, 0x12, 0x34);
+    CASE("align 4", "dc.w 1\nalign 4\ndc.w 2\n", 0x00, 0x01, 0x00, 0x00, 0x00, 0x02);
+    CASE("cnop 0,4", "dc.w 1\ncnop 0,4\n", 0x00, 0x01, 0x4E, 0x71);
+
+    /* --- -O branch relaxation: unsuffixed bra becomes .s --- */
+    {
+        Asm a;
+        asm_init(&a);
+        a.diag = NULL;
+        a.optimize = 1;
+        if (asm_source(&a, "nop\nbra next\nnop\nnext: nop\n", "relax") != 0) {
+            printf("FAIL relax: %s\n", a.errmsg);
+            failures++;
+        } else {
+            /* nop(2) bra.s(2) nop(2) next: -> 60 02 */
+            static const uint8_t exp[] = { 0x4E, 0x71, 0x60, 0x02, 0x4E, 0x71, 0x4E, 0x71 };
+            if (a.img.size != sizeof exp || memcmp(a.img.data, exp, sizeof exp) != 0) {
+                printf("FAIL relax: got %u bytes:", a.img.size);
+                for (uint32_t i = 0; i < a.img.size && i < 16; i++) printf(" %02X", a.img.data[i]);
+                printf("\n");
+                failures++;
+            }
+        }
+        asm_free(&a);
+    }
+
     if (failures == 0) printf("test_encode: ALL PASS\n");
     return failures ? 1 : 0;
 }
