@@ -37,12 +37,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y fpc
       - name: Build Pascal emulator + asm68k/ld68k
         run: make -C pascal
-      - name: Run Pascal unit tests
-        run: make -C pascal test
-      - name: Run Pascal emulator integration test
-        run: |
-          make -C pascal tools/asm68k/build/vbl_demo.bin tools/asm68k/tests/test_emulator
-          (cd pascal/tools/asm68k && ./tests/test_emulator)
+      - name: Run Pascal tests (unit + emulator integration)
+        run: make -C pascal integration-pass
 
   toolchain-parity:
     # The Pascal asm68k/ld68k must produce byte-identical output to the C tools.
