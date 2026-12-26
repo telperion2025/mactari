@@ -3,6 +3,7 @@
 #include <string.h>
 
 static int sz(int s) { return s == 0 ? 1 : s == 1 ? 2 : 4; } /* encoding -> bytes */
+static int is_supervisor(M68k *c);
 static uint32_t smask(int size) { return size == 1 ? 0xFFu : size == 2 ? 0xFFFFu : 0xFFFFFFFFu; }
 
 #define EA(m, r, s) m68k_decode_ea_pub(c, m, r, s)
@@ -13,23 +14,21 @@ static uint32_t do_add(M68k *c, uint32_t s, uint32_t d, int size, int set_x) {
     if (set_x) {
         uint32_t r;
         /* emulate addx via flag-aware add */
-        extern void m68k_set_nzxc_add(M68k*, uint32_t, uint32_t, uint32_t, int);
-        /* do it manually to get r */
         uint64_t full = (uint64_t)(s & m) + (uint64_t)(d & m) + (m68k_get_flag(c, SR_X) ? 1 : 0);
         r = (uint32_t)full & m;
-        m68k_set_nzxc_add(c, s, d, r, size);
+        m68k_set_nzxc_add(c, s, d, r, size, 1);
         return r;
     }
     uint64_t full = (uint64_t)(s & m) + (uint64_t)(d & m);
     uint32_t r = (uint32_t)full & m;
-    m68k_set_nzxc_add(c, s, d, r, size);
+    m68k_set_nzxc_add(c, s, d, r, size, 0);
     return r;
 }
 static uint32_t do_sub(M68k *c, uint32_t s, uint32_t d, int size, int set_x) {
     uint32_t m = smask(size);
-    uint64_t full = (uint64_t)(d & m) - (uint64_t)(s & m) - (m68k_get_flag(c, SR_X) && set_x ? 1 : 0);
+    uint64_t full = (uint64_t)(d & m) - (uint64_t)(s & m) - ((m68k_get_flag(c, SR_X) && set_x) ? 1 : 0);
     uint32_t r = (uint32_t)full & m;
-    m68k_set_nzxc_sub(c, s, d, r, size);
+    m68k_set_nzxc_sub(c, s, d, r, size, set_x);
     return r;
 }
 static uint32_t do_logic(M68k *c, uint32_t r, int size) {
@@ -144,6 +143,28 @@ static void op_immediate(M68k *c, uint16_t op) {
     if (size_code == 3) size_code = 2;
     int size = sz(size_code);
     int mode = (op >> 3) & 7, reg = op & 7;
+
+    /* immediate to CCR (0x003C/0x023C/0x0A3C) or SR (0x007C/0x027C/0x0A7C):
+       ea field 111100 with size bits 00 = CCR (byte), 11 = SR (word, privileged) */
+    if (mode == 7 && reg == 4 && (sub == 0 || sub == 1 || sub == 5)) {
+        uint16_t imm = m68k_fetch16(c);
+        if ((op & 0x00C0) == 0x00C0) {
+            if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; }
+            switch (sub) {
+                case 0: c->sr |= imm; break;
+                case 1: c->sr &= imm; break;
+                default: c->sr ^= imm; break;
+            }
+        } else {
+            uint8_t v = (uint8_t)imm;
+            switch (sub) {
+                case 0: c->sr = (c->sr & 0xFF00) | ((c->sr | v) & 0xFF); break;
+                case 1: c->sr = (c->sr & 0xFF00) | ((c->sr & v) & 0xFF); break;
+                default: c->sr = (c->sr & 0xFF00) | ((c->sr ^ v) & 0xFF); break;
+            }
+        }
+        return;
+    }
 
     uint32_t imm;
     if (size == 1) imm = m68k_fetch16(c) & 0xFF;
@@ -554,29 +575,25 @@ static void op_misc(M68k *c, uint16_t op) {
     if ((op & 0xFFC0) == 0x4E80) {
         Ea e = EA(mode, reg, 4);
         uint32_t target = e.is_reg ? c->a[reg] : e.addr;
-        uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+        uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
         sp -= 4;
-        if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+        if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
         m68k_write32(c, sp, c->pc);
         c->pc = target;
         return;
     }
-    /* CHK <ea>,Dn : 0100 ddd 1 ss mmm rrr.  CHK.W (ss=01) never collides
-       with LEA (ss=11); CHK.L (ss=11) shares LEA's encoding, so only Dn
-       and abs.w sources decode as CHK — LEA below takes the rest. */
+    /* CHK.W <ea>,Dn : 0100 ddd 100 mmm rrr (bits 8-6 = 100; 68000 has no
+       CHK.L — ss=111 is LEA, handled below) */
     {
         int m7 = (op >> 3) & 7, r7 = op & 7;
-        if ((op & 0xF180) == 0x4180 &&
-            (((op >> 6) & 3) == 1 || m7 == 0 || (m7 == 7 && r7 == 0))) {
+        if ((op & 0xF1C0) == 0x4100) {
             int dn = (op >> 9) & 7;
-            int size = (op & 0xC0) == 0xC0 ? 4 : 2;
-            Ea e = EA(m7, r7, size);
-            uint32_t s = m68k_ea_read(c, &e, size);
-            int32_t sv = (size == 2) ? (int32_t)(int16_t)s : (int32_t)s;
-            int32_t dv = (size == 2) ? (int32_t)(int16_t)c->d[dn] : (int32_t)c->d[dn];
-            if (sv < 0 || dv < sv) { m68k_raise_exception(c, 6); return; }
-            m68k_set_flag(c, SR_N, sv < 0);
-            m68k_set_flag(c, SR_Z, dv == sv);
+            Ea e = EA(m7, r7, 2);
+            int32_t sv = (int32_t)(int16_t)m68k_ea_read(c, &e, 2);
+            int32_t dv = (int32_t)(int16_t)c->d[dn];
+            if (dv < 0 || dv > sv) { m68k_raise_exception(c, 6); return; }
+            m68k_set_flag(c, SR_N, dv < 0);
+            m68k_set_flag(c, SR_Z, dv == 0);
             m68k_set_flag(c, SR_V, 0); m68k_set_flag(c, SR_C, 0);
             return;
         }
@@ -593,18 +610,18 @@ static void op_misc(M68k *c, uint16_t op) {
     switch (op & 0xFFF8) {
         case 0x4E50: { /* LINK An,#d */
             int16_t d = (int16_t)m68k_fetch16(c);
-            uint32_t sp = c->ssp; /* LINK is supervisor-ish; use current sp */
+            uint32_t sp = c->a[7]; /* LINK: current sp (synced at step start) */
             if (!(c->sr & SR_S)) { m68k_raise_exception(c, 8); return; }
             m68k_write32(c, sp - 4, c->a[reg]);
             c->a[reg] = sp - 4;
-            c->ssp = sp - 4 + d;
+            c->a[7] = sp - 4 + d;
             return;
         }
         case 0x4E58: { /* UNLK An */
             if (!(c->sr & SR_S)) { m68k_raise_exception(c, 8); return; }
-            c->ssp = c->a[reg];
-            c->a[reg] = m68k_read32(c, c->ssp);
-            c->ssp += 4;
+            c->a[7] = c->a[reg];
+            c->a[reg] = m68k_read32(c, c->a[7]);
+            c->a[7] += 4;
             return;
         }
         case 0x4E60: { if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; } c->usp = c->a[reg]; return; }
@@ -622,19 +639,19 @@ static void op_misc(M68k *c, uint16_t op) {
         }
         case 0x4E73: { /* RTE */
             if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; }
-            uint32_t sp = c->ssp;
+            uint32_t sp = c->a[7];
             uint16_t nsr = m68k_read16(c, sp); sp += 2;
             uint32_t npc = m68k_read32(c, sp); sp += 4;
-            c->ssp = sp;
+            c->a[7] = sp; c->ssp = sp;
             c->sr = nsr;
             c->pc = npc;
             return;
         }
         case 0x4E75: { /* RTS */
-            uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+            uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
             c->pc = m68k_read32(c, sp);
             sp += 4;
-            if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+            if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
             return;
         }
         case 0x4E76: { /* TRAPV */
@@ -642,10 +659,10 @@ static void op_misc(M68k *c, uint16_t op) {
             return;
         }
         case 0x4E77: { /* RTR */
-            uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+            uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
             uint16_t ccr = m68k_read16(c, sp); sp += 2;
             c->pc = m68k_read32(c, sp); sp += 4;
-            if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+            if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
             c->sr = (c->sr & 0xFF00) | (ccr & 0xFF);
             return;
         }
@@ -686,9 +703,9 @@ static void op_misc(M68k *c, uint16_t op) {
     }
     if ((op & 0xFFC0) == 0x4840 && (op & 0x38) != 0) { /* PEA (SWAP handled above) */
         Ea e = EA(mode, reg, 4);
-        uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+        uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
         sp -= 4;
-        if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+        if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
         m68k_write32(c, sp, e.is_reg ? c->a[reg] : e.addr);
         return;
     }
@@ -704,19 +721,18 @@ static void op_misc(M68k *c, uint16_t op) {
     }
     if ((op & 0x4B80) == 0x4880 && mode != 0) {
         /* MOVEM: 0100 1 dr 1 ss mmm rrr — bit 7 always 1, size = bit 6 (0=.w, 1=.l).
-           (mode 0 with these opcodes is EXT, handled above) */
+           (mode 0 with these opcodes is EXT, handled above).
+           Mask word (68000): bit 15 = D0 .. bit 8 = D7, bit 7 = A0 .. bit 0 = A7. */
         int dir = (op >> 10) & 1;      /* 1 = mem->reg */
         int size = (op & 0x40) ? 4 : 2;
         uint16_t mask = m68k_fetch16(c);
         if (!dir && mode == 4) {
-            /* predecrement: the assembler stores the mask bit-reversed
-               (stored bit i = logical bit 15-i); A7 ends up at the lowest
-               address, so iterate stored bits ascending */
-            for (int i = 0; i < 16; i++) {
-                if (!(mask & (1u << i))) continue;
+            /* predecrement: A7 (bit 0) at the highest address, D0 (bit 15) at the lowest */
+            for (int b = 0; b < 16; b++) {
+                if (!(mask & (1u << b))) continue;
                 c->a[reg] -= size;
-                int j = 15 - i;
-                uint32_t v = (j < 8) ? c->d[j] : c->a[j - 8];
+                int r = 15 - b;
+                uint32_t v = (r < 8) ? c->d[r] : c->a[r - 8];
                 if (size == 2) m68k_write16(c, c->a[reg], (uint16_t)v);
                 else           m68k_write32(c, c->a[reg], v);
             }
@@ -729,22 +745,23 @@ static void op_misc(M68k *c, uint16_t op) {
             Ea e = EA(mode, reg, size);
             addr = e.addr;
         }
-        if (!dir) {                    /* reg -> mem: mask bit i = D(i)/A(i-8) */
-            for (int i = 0; i < 16; i++) {
-                if (!(mask & (1u << i))) continue;
-                uint32_t v = (i < 8) ? c->d[i] : c->a[i - 8];
+        if (!dir) {                    /* reg -> mem: D0 (bit 15) at the lowest address */
+            for (int b = 15; b >= 0; b--) {
+                if (!(mask & (1u << b))) continue;
+                int r = 15 - b;
+                uint32_t v = (r < 8) ? c->d[r] : c->a[r - 8];
                 if (size == 2) m68k_write16(c, addr, (uint16_t)v);
                 else           m68k_write32(c, addr, v);
                 addr += size;
             }
-            if (mode == 3) c->a[reg] = addr; /* postincrement: total advance */
-        } else {                       /* mem -> reg */
-            for (int i = 0; i < 16; i++) {
-                if (!(mask & (1u << i))) continue;
+        } else {                       /* mem -> reg: D0 (bit 15) from the lowest address */
+            for (int b = 15; b >= 0; b--) {
+                if (!(mask & (1u << b))) continue;
                 uint32_t v = (size == 2) ? m68k_read16(c, addr) : m68k_read32(c, addr);
                 addr += size;
                 if (size == 2) v = (uint32_t)(int32_t)(int16_t)v; /* word sign-extends */
-                if (i < 8) c->d[i] = v; else c->a[i - 8] = v;
+                int r = 15 - b;
+                if (r < 8) c->d[r] = v; else c->a[r - 8] = v;
             }
         }
         if (mode == 3) c->a[reg] = addr; /* postincrement: total advance */
@@ -855,16 +872,16 @@ static void op_branch(M68k *c, uint16_t op) {
         if (d8 == 0) {
             int16_t d16 = (int16_t)m68k_fetch16(c);
             uint32_t ret = c->pc; /* after ext word */
-            uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+            uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
             sp -= 4;
-            if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+            if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
             m68k_write32(c, sp, ret);
             c->pc = c->pc - 2 + d16;
         } else {
             uint32_t ret = c->pc;
-            uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+            uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
             sp -= 4;
-            if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+            if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
             m68k_write32(c, sp, ret);
             c->pc = c->pc + d8;
         }
