@@ -852,6 +852,13 @@ static int enc_movem(Asm *a, const char *suf, char **ops, int nops) {
     else { asm_error(a, "movem: one operand must be a register list"); return -1; }
     uint16_t mask;
     if (parse_reglist(a, list_s, &mask) != 0) return -1;
+    if (dr == 1) {
+        /* mem->reg mask is the bit-reverse of the reg->mem mask:
+           bit 0 = D0 .. bit 15 = A7 (reg->mem uses bit 15 = D0 .. bit 0 = A7) */
+        uint16_t rm = 0;
+        for (int b = 0; b < 16; b++) if (mask & (1u << b)) rm |= (uint16_t)(1u << (15 - b));
+        mask = rm;
+    }
     EA ea;
     if (parse_ea(a, ea_s, &ea) != 0) return -1;
     if (ea.is_imm || (ea.mode == 7 && (ea.reg == 2 || ea.reg == 3)) ||

@@ -101,11 +101,12 @@ begin
   Check((m^.cpu.d[2] and $04) <> 0, 't6 addi Z with X=1');
   machine_destroy(m);
 
-  { Test 7: MOVEM.L push/pop round-trip (68000 mask: bit15=D0..bit0=A7) }
+  { Test 7: MOVEM.L push/pop round-trip (push mask: bit15=D0..bit0=A7;
+    pop mask is the bit-reverse: bit0=D0..bit15=A7) }
   m := mk;
   load(m, $1000, [$203C, $1111, $1111, $223C, $2222, $2222,
                   $207C, $AAAA, $0000, $227C, $BBBB, $0000,
-                  $48E7, $C0C0, $4CDF, $3030], 16);
+                  $48E7, $C0C0, $4CDF, $0C0C], 16);
   boot(m, $2000, $1000);
   for i := 1 to 20 do m68k_step(@m^.cpu);
   Check(m^.cpu.d[2] = $11111111, 't7 d2');

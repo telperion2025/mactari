@@ -1494,7 +1494,9 @@ begin
       end
       else
       begin
-        for b := 15 downto 0 do
+        { mem -> reg: mask bit 0 = D0 .. bit 15 = A7 (opposite of reg->mem);
+          D0 (bit 0) from the lowest address }
+        for b := 0 to 15 do
         begin
           if (mask and Word(1 shl b)) = 0 then Continue;
           if size = 2 then
@@ -1505,8 +1507,7 @@ begin
           else
             v32 := m68k_read32(c, addr);
           Inc(addr, LongWord(size));
-          j := 15 - b;
-          if j < 8 then c^.d[j] := v32 else c^.a[j - 8] := v32;
+          if b < 8 then c^.d[b] := v32 else c^.a[b - 8] := v32;
         end;
         if mode = 3 then c^.a[reg] := addr;
       end;

@@ -756,14 +756,14 @@ static void op_misc(M68k *c, uint16_t op) {
                 else           m68k_write32(c, addr, v);
                 addr += size;
             }
-        } else {                       /* mem -> reg: D0 (bit 15) from the lowest address */
-            for (int b = 15; b >= 0; b--) {
+        } else {                       /* mem -> reg: mask bit 0 = D0 .. bit 15 = A7 (opposite of
+                                          reg->mem); D0 (bit 0) from the lowest address */
+            for (int b = 0; b < 16; b++) {
                 if (!(mask & (1u << b))) continue;
                 uint32_t v = (size == 2) ? m68k_read16(c, addr) : m68k_read32(c, addr);
                 addr += size;
                 if (size == 2) v = (uint32_t)(int32_t)(int16_t)v; /* word sign-extends */
-                int r = 15 - b;
-                if (r < 8) c->d[r] = v; else c->a[r - 8] = v;
+                if (b < 8) c->d[b] = v; else c->a[b - 8] = v;
             }
         }
         if (mode == 3) c->a[reg] = addr; /* postincrement: total advance */

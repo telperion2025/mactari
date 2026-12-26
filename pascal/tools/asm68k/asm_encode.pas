@@ -1129,9 +1129,9 @@ end;
 
 function enc_movem(a: PAsmState; const suf: string; const ops: array of string; nops: Integer): Integer;
 var
-  size, dr: Integer;
+  size, dr, i: Integer;
   list_s, ea_s: string;
-  mask: Word;
+  mask, rm: Word;
   ea: TEA;
 begin
   if nops <> 2 then begin asm_error(a, 'movem expects reglist,<ea> or <ea>,reglist'); Exit(-1); end;
@@ -1143,6 +1143,15 @@ begin
   else if is_reglist(ops[1]) then begin dr := 1; list_s := ops[1]; ea_s := ops[0]; end
   else begin asm_error(a, 'movem: one operand must be a register list'); Exit(-1); end;
   if parse_reglist(a, list_s, mask) <> 0 then Exit(-1);
+  if dr = 1 then
+  begin
+    { mem->reg mask is the bit-reverse of the reg->mem mask:
+      bit 0 = D0 .. bit 15 = A7 (reg->mem uses bit 15 = D0 .. bit 0 = A7) }
+    rm := 0;
+    for i := 0 to 15 do
+      if (mask and Word(1 shl i)) <> 0 then rm := rm or Word(1 shl (15 - i));
+    mask := rm;
+  end;
   if parse_ea(a, ea_s, ea) <> 0 then Exit(-1);
   if (ea.is_imm <> 0) or ((ea.mode = 7) and ((ea.reg = 2) or (ea.reg = 3))) or
      (ea.mode = 0) or (ea.mode = 1) then

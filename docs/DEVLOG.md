@@ -183,3 +183,30 @@ while EmuTOS 1.3 runs. Findings:
   `$04A8` and scanning ROM. Remaining black-screen cause is inside EmuTOS's
   own polling loop, not in interrupt delivery (STOP wake-up and autovector
   entry verified working in isolation).
+
+## 12. MOVEM mem->reg mask order fix — EmuTOS no longer panics
+
+After the SR-immediate fix, EmuTOS still black-screened. Tracing a wild
+PC (0x48E73C3E, i.e. a ROM word popped as a return address) showed A6 was
+clobbered by printf's epilogue: `movem.l (a7)+, d2-d7/a2-a6` (mask $7CFC)
+restored the wrong registers.
+
+Root cause: the 68000 MOVEM mask convention differs by direction.
+reg->mem (incl. predecrement) uses bit 15 = D0 .. bit 0 = A7; mem->reg
+uses the bit-reverse (bit 0 = D0 .. bit 15 = A7), and mem->reg reads D0
+from the lowest address. The emulator used r = 15-b for both directions.
+Fixed in src/m68k_ops.c and pascal/src/st_m68k.pas; the asm68k encoders
+(tools/asm68k/src/encode.c, pascal/tools/asm68k/asm_encode.pas) now emit
+the bit-reversed mask for mem->reg; test masks updated in
+tests/test_m68k.c (Test 7) and pascal/tests/test_m68k.pas.
+
+Result: EmuTOS 1.3 now boots through init into its idle STOP loop
+(pc=$E139BC/$E139E6, SR=$2300, VBL autovector firing ~1/frame) with no
+exceptions — previously it crashed into dopanic ("Panic"/"halted") and
+spun printing escape codes. Remaining black screen: EmuTOS parks at a
+"Press any key to continue" wait (loop at $E084BE polling $256C, which
+only a real VBL/MFP handler bumps; vector 28 is still the reset stub
+$E00BF4), and video is never initialized (no palette/res writes), so the
+PPM stays all black. That residual is an emulation-completeness gap
+(no host keyboard input / timer-driven boot progress in headless runs),
+not a CPU core bug.

@@ -138,8 +138,8 @@ int main(void) {
             0x223C, 0x2222, 0x2222, /* MOVE.L #$22222222,D1 */
             0x207C, 0xAAAA, 0x0000, /* MOVEA.L #$AAAA0000,A0 */
             0x227C, 0xBBBB, 0x0000, /* MOVEA.L #$BBBB0000,A1 */
-            0x48E7, 0xC0C0,         /* MOVEM.L D0-D1/A0-A1,-(A7) */
-            0x4CDF, 0x3030,         /* MOVEM.L (A7)+,D2-D3/A2-A3 */
+            0x48E7, 0xC0C0,         /* MOVEM.L D0-D1/A0-A1,-(A7) (reg->mem mask: bit15=D0) */
+            0x4CDF, 0x0C0C,         /* MOVEM.L (A7)+,D2-D3/A2-A3 (mem->reg mask: bit0=D0) */
         };
         load(m, 0x1000, code, 16);
         boot(m, 0x2000, 0x1000);
