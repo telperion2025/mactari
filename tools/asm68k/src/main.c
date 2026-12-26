@@ -6,8 +6,9 @@
 
 static void usage(const char *prog) {
     fprintf(stderr,
-        "usage: %s [-c] [-o out] [-l list.txt] [-I incdir] file.s\n"
+        "usage: %s [-c] [-O] [-o out] [-l list.txt] [-I incdir] file.s\n"
         "  -c        object mode: emit a relocatable .o68 for ld68k\n"
+        "  -O        optimize: relax branches to .s when they fit\n"
         "  -o FILE   output file (default: input name with .bin, or .o68 with -c)\n"
         "  -l FILE   write a listing file\n"
         "  -I DIR    add an include search directory\n", prog);
@@ -16,13 +17,14 @@ static void usage(const char *prog) {
 int main(int argc, char **argv) {
     const char *out = NULL, *list = NULL, *input = NULL, *incdir = NULL;
     char outbuf[512];
-    int objmode = 0;
+    int objmode = 0, optimize = 0;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
         else if (!strcmp(argv[i], "-l") && i + 1 < argc) list = argv[++i];
         else if (!strcmp(argv[i], "-I") && i + 1 < argc) incdir = argv[++i];
         else if (!strcmp(argv[i], "-c")) objmode = 1;
+        else if (!strcmp(argv[i], "-O")) optimize = 1;
         else if (argv[i][0] == '-') { usage(argv[0]); return 1; }
         else input = argv[i];
     }
@@ -41,6 +43,7 @@ int main(int argc, char **argv) {
     asm_init(&a);
     a.incdir = incdir;
     a.object_mode = objmode;
+    a.optimize = optimize;
     if (list) {
         a.listing = fopen(list, "w");
         if (!a.listing) { perror(list); return 1; }

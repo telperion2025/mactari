@@ -90,6 +90,7 @@ typedef struct Asm {
     int      nrelocs, caprelocs;
     uint32_t pc;
     int      emit;       /* 1 = final (emitting) pass */
+    int      optimize;   /* -O: relax branches to .s when they fit */
     int      ended;      /* set by the `end` directive */
     int      errors;
     int      warnings;

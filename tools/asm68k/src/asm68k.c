@@ -46,8 +46,12 @@ static const char *known_names[] = {
     "ori", "andi", "subi", "addi", "eori", "cmpi",
     "add", "adda", "sub", "suba", "cmp", "cmpa", "and", "or", "eor",
     "negx", "clr", "neg", "not", "tst",
-    "org", "dc", "ds", "even", "end", "section", "align", "include", "equ",
-    "xdef", "xref",
+    "asl", "asr", "lsl", "lsr", "roxl", "roxr", "rol", "ror",
+    "movem", "btst", "bchg", "bclr", "bset",
+    "abcd", "sbcd", "nbcd", "addx", "subx", "cmpm", "chk",
+    "mulu", "muls", "divu", "divs", "exg", "link", "unlk", "pea", "tas",
+    "org", "dc", "ds", "dcb", "even", "end", "section", "align", "cnop",
+    "include", "equ", "xdef", "xref",
     NULL
 };
 
@@ -311,6 +315,92 @@ static void do_dc(Asm *a, const char *suf, char *rest) {
     }
 }
 
+/* dcb.<size> count[,value] — reserve count*size bytes filled with value */
+static void do_dcb(Asm *a, const char *suf, char *rest) {
+    int size = dc_size(a, suf, "dcb");
+    if (size < 0) return;
+    char *ops[4];
+    int nops = split_operands(rest, ops, 4);
+    if (nops < 1 || nops > 2) { asm_error(a, "dcb: expected count[,value]"); return; }
+    ExprVal evc, evv;
+    const char *err = NULL;
+    int64_t count = expr_eval_x(&a->ctx, ops[0], &evc, &err);
+    if (err) { asm_error(a, "dcb: %s", err); return; }
+    if (a->ctx.undefined) { asm_error(a, "dcb: count must be defined"); return; }
+    if (a->object_mode && evc.has_sym) { asm_error(a, "dcb: count must be constant in object mode"); return; }
+    if (count < 0 || count > 0x1000000) { asm_error(a, "dcb: bad count %lld", (long long)count); return; }
+    int64_t value = 0;
+    if (nops == 2) {
+        int64_t v = expr_eval_x(&a->ctx, ops[1], &evv, &err);
+        if (err) { asm_error(a, "dcb: %s", err); return; }
+        if (a->emit && a->ctx.undefined && !a->object_mode) {
+            asm_error(a, "dcb: undefined symbol in value");
+            return;
+        }
+        value = v;
+    }
+    int64_t bytes = count * size;
+    if (a->emit && a->object_mode && a->cur_section == O68_SEC_BSS) {
+        a->pc += (uint32_t)bytes;      /* bss reserves space but emits nothing */
+        return;
+    }
+    if (a->emit) {
+        for (int64_t i = 0; i < count; i++) {
+            if (size == 1) out8(a, (uint8_t)value);
+            else if (size == 2) out16(a, (uint16_t)value);
+            else out32(a, (uint32_t)value);
+        }
+    } else {
+        a->pc += (uint32_t)bytes;
+    }
+}
+
+/* align n — pad with zero bytes until pc is a multiple of n */
+static void do_align(Asm *a, char *rest) {
+    ExprVal ev;
+    const char *err = NULL;
+    int64_t n = expr_eval_x(&a->ctx, rest, &ev, &err);
+    if (err) { asm_error(a, "align: %s", err); return; }
+    if (a->ctx.undefined) { asm_error(a, "align: expression must be defined"); return; }
+    if (a->object_mode && ev.has_sym) { asm_error(a, "align: must be constant in object mode"); return; }
+    if (n < 1 || n > 65536) { asm_error(a, "align: bad boundary %lld", (long long)n); return; }
+    int64_t pad = ((int64_t)a->pc % n) ? (n - (int64_t)a->pc % n) : 0;
+    if (a->emit && a->object_mode && a->cur_section == O68_SEC_BSS) {
+        a->pc += (uint32_t)pad;
+        return;
+    }
+    if (a->emit) while (pad-- > 0) out8(a, 0);
+    else a->pc += (uint32_t)pad;
+}
+
+/* cnop offset,align — pad with NOPs until (pc+offset) is a multiple of align */
+static void do_cnop(Asm *a, char *rest) {
+    char *ops[4];
+    int nops = split_operands(rest, ops, 4);
+    if (nops != 2) { asm_error(a, "cnop: expected offset,align"); return; }
+    ExprVal ev1, ev2;
+    const char *err = NULL;
+    int64_t off = expr_eval_x(&a->ctx, ops[0], &ev1, &err);
+    if (err) { asm_error(a, "cnop: %s", err); return; }
+    int64_t al = expr_eval_x(&a->ctx, ops[1], &ev2, &err);
+    if (err) { asm_error(a, "cnop: %s", err); return; }
+    if (a->ctx.undefined) { asm_error(a, "cnop: expressions must be defined"); return; }
+    if (a->object_mode && (ev1.has_sym || ev2.has_sym)) {
+        asm_error(a, "cnop: must be constant in object mode");
+        return;
+    }
+    if (al < 1 || al > 65536) { asm_error(a, "cnop: bad align %lld", (long long)al); return; }
+    if (a->object_mode && a->cur_section == O68_SEC_BSS) {
+        asm_error(a, "cnop: not allowed in bss");
+        return;
+    }
+    int64_t target = (int64_t)a->pc + off;
+    int64_t pad = (target % al) ? (al - target % al) : 0;
+    if (pad & 1) { asm_error(a, "cnop: padding would be odd (%lld)", (long long)pad); return; }
+    if (a->emit) while (pad > 0) { out16(a, 0x4E71); pad -= 2; }
+    else a->pc += (uint32_t)pad;
+}
+
 static void do_ds(Asm *a, const char *suf, char *rest) {
     int size = dc_size(a, suf, "ds");
     if (size < 0) return;
@@ -347,24 +437,23 @@ static void do_mnemonic(Asm *a, char *id, char *rest) {
     if (ci_eq(base, "org"))     { do_org(a, rest); return; }
     if (ci_eq(base, "dc"))      { do_dc(a, suf, rest); return; }
     if (ci_eq(base, "ds"))      { do_ds(a, suf, rest); return; }
+    if (ci_eq(base, "dcb"))     { do_dcb(a, suf, rest); return; }
     if (ci_eq(base, "even"))    { if (a->pc & 1) out8(a, 0); return; }
     if (ci_eq(base, "end"))     { a->ended = 1; return; }
     if (ci_eq(base, "include")) { asm_error(a, "malformed include directive"); return; }
     if (ci_eq(base, "equ"))     { asm_error(a, "equ requires a symbol name"); return; }
-    if (ci_eq(base, "section") || ci_eq(base, "align")) {
-        if (ci_eq(base, "section")) {
-            if (!a->object_mode) {
-                asm_error(a, "section requires -c (object mode)");
-                return;
-            }
-            char *p = skip_ws(rest);
-            if (ci_eq(p, "text"))      a->pending_section = O68_SEC_TEXT;
-            else if (ci_eq(p, "data")) a->pending_section = O68_SEC_DATA;
-            else if (ci_eq(p, "bss"))  a->pending_section = O68_SEC_BSS;
-            else asm_error(a, "section: expected text, data or bss");
+    if (ci_eq(base, "align"))   { do_align(a, rest); return; }
+    if (ci_eq(base, "cnop"))    { do_cnop(a, rest); return; }
+    if (ci_eq(base, "section")) {
+        if (!a->object_mode) {
+            asm_error(a, "section requires -c (object mode)");
             return;
         }
-        asm_error(a, "directive 'align' needs the object-file linker (milestone 2)");
+        char *p = skip_ws(rest);
+        if (ci_eq(p, "text"))      a->pending_section = O68_SEC_TEXT;
+        else if (ci_eq(p, "data")) a->pending_section = O68_SEC_DATA;
+        else if (ci_eq(p, "bss"))  a->pending_section = O68_SEC_BSS;
+        else asm_error(a, "section: expected text, data or bss");
         return;
     }
     if (ci_eq(base, "xdef") || ci_eq(base, "xref")) {

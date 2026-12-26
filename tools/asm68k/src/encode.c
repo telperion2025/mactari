@@ -427,13 +427,18 @@ static int eval_expr_operand(Asm *a, const char *s, ExprVal *ev) {
     return 0;
 }
 
-static void emit_branch(Asm *a, int cc, const char *target, int short_form) {
+static void emit_branch(Asm *a, int cc, const char *target, int short_form,
+                        int explicit_suffix) {
     ExprVal ev;
     if (eval_expr_operand(a, target, &ev) != 0) return;
     if (!ev_ok(a, &ev)) return;
     uint32_t instr = a->pc;
     int64_t disp = ev.value - (int64_t)(instr + 2);
     int resolved = pcrel_resolved(a, &ev);
+    /* -O: no explicit suffix -> pick the short form whenever it fits */
+    if (a->optimize && !explicit_suffix)
+        short_form = (!a->ctx.undefined && resolved &&
+                      disp >= -128 && disp <= 127 && disp != 0);
     if (short_form) {
         if (a->emit && !a->ctx.undefined && resolved &&
             (disp < -128 || disp > 127 || disp == 0))
@@ -459,6 +464,23 @@ static int enc_move(Asm *a, const char *suf, char **ops, int nops) {
     int size = size_from_suffix(a, suf, 0);
     if (size < 0) return -1;
     if (nops != 2) { asm_error(a, "move expects 2 operands"); return -1; }
+
+    /* usp forms: move.l usp,An = $4E68|An ; move.l An,usp = $4E60|An */
+    int src_usp = ci_eq(ops[0], "usp"), dst_usp = ci_eq(ops[1], "usp");
+    if (src_usp || dst_usp) {
+        if (size != 4) { asm_error(a, "move usp requires .l"); return -1; }
+        EA r;
+        if (src_usp) {
+            if (parse_ea(a, ops[1], &r) != 0) return -1;
+            if (r.mode != 1) { asm_error(a, "move from usp: destination must be an address register"); return -1; }
+            out16(a, (uint16_t)(0x4E68 | r.reg));
+        } else {
+            if (parse_ea(a, ops[0], &r) != 0) return -1;
+            if (r.mode != 1) { asm_error(a, "move to usp: source must be an address register"); return -1; }
+            out16(a, (uint16_t)(0x4E60 | r.reg));
+        }
+        return 0;
+    }
 
     /* sr / ccr forms */
     int src_sr = ci_eq(ops[0], "sr"), src_ccr = ci_eq(ops[0], "ccr");
@@ -580,6 +602,20 @@ static int enc_immediate(Asm *a, uint16_t base, const char *name,
     int size = size_from_suffix(a, suf, 0);
     if (size < 0) return -1;
     if (nops != 2) { asm_error(a, "%s expects #imm,<ea>", name); return -1; }
+    /* ori/andi/eori to CCR / SR: fixed opcodes, byte immediate in a word */
+    if (base == 0x0000 || base == 0x0200 || base == 0x0A00) {
+        int is_ccr = ci_eq(ops[1], "ccr"), is_sr = ci_eq(ops[1], "sr");
+        if (is_ccr || is_sr) {
+            if (size != 2) { asm_error(a, "%s to %s requires .w", name, ops[1]); return -1; }
+            EA imm;
+            if (parse_ea(a, ops[0], &imm) != 0) return -1;
+            if (!imm.is_imm) { asm_error(a, "%s source must be immediate", name); return -1; }
+            uint16_t op = (uint16_t)(base | (is_sr ? 0x0040 : 0x0000) | 0x003C);
+            out16(a, op);
+            emit_imm(a, &imm, 2);
+            return 0;
+        }
+    }
     EA imm, ea;
     if (parse_ea(a, ops[0], &imm) != 0) return -1;
     if (parse_ea(a, ops[1], &ea) != 0) return -1;
@@ -698,6 +734,275 @@ static int enc_simple(Asm *a, uint16_t op, const char *name, char **ops, int nop
     return 0;
 }
 
+/* ---- shifts / rotates ----
+ * register form: 1110 ccc d ss i tt rrr  (ccc=count/reg, d=dir, ss=size,
+ *                i=0 imm count / 1 reg count, tt=type, rrr=dest Dn)
+ * memory form:   1110 ttt d 11 mmm rrr  (always word, one bit)            */
+static int enc_shift(Asm *a, int type, int dr, const char *name,
+                     const char *suf, char **ops, int nops) {
+    if (nops == 1) { /* memory form */
+        if (suf && *suf && !ci_eq(suf, "w")) {
+            asm_error(a, "%s: memory form is always word-sized", name);
+            return -1;
+        }
+        EA ea;
+        if (parse_ea(a, ops[0], &ea) != 0) return -1;
+        if (!ea_is_memory_alterable(&ea) || ea.is_imm ||
+            (ea.mode == 7 && (ea.reg == 2 || ea.reg == 3))) {
+            asm_error(a, "%s: bad memory addressing mode", name);
+            return -1;
+        }
+        out16(a, (uint16_t)(0xE000 | (type << 9) | (dr << 8) | 0x00C0 |
+                            (ea.mode << 3) | ea.reg));
+        ea_emit(a, &ea, 2);
+        return 0;
+    }
+    if (nops != 2) { asm_error(a, "%s expects Dn,Dn / #n,Dn / <mem>", name); return -1; }
+    int size = size_from_suffix(a, suf, 1);
+    if (size < 0) return -1;
+    if (size == 0) size = 2;
+    EA cnt, dn;
+    if (parse_ea(a, ops[0], &cnt) != 0) return -1;
+    if (parse_ea(a, ops[1], &dn) != 0) return -1;
+    if (dn.mode != 0) { asm_error(a, "%s: destination must be a data register", name); return -1; }
+    int ir = 0, cval = 0;
+    if (cnt.is_imm) {
+        if (a->emit && !cnt.undefined && (cnt.value < 1 || cnt.value > 8))
+            asm_error(a, "%s: immediate count must be 1..8 (%lld)", name, (long long)cnt.value);
+        cval = (int)cnt.value & 7; /* 8 encodes as 0 */
+    } else if (cnt.mode == 0) {
+        ir = 1; cval = cnt.reg;
+    } else {
+        asm_error(a, "%s: count must be #n or Dn", name);
+        return -1;
+    }
+    out16(a, (uint16_t)(0xE000 | (cval << 9) | (dr << 8) | (size_bits(size) << 6) |
+                        (ir << 5) | (type << 3) | dn.reg));
+    return 0;
+}
+
+/* ---- movem ----
+ * word = 0x4880 | (dr<<10) | (is_long<<6) | ea ; mask word follows.
+ * mask bit j: j<8 -> D(j), j>=8 -> A(j-8).  Predecrement stores it reversed. */
+static int parse_reglist(Asm *a, const char *s, uint16_t *mask) {
+    *mask = 0;
+    char buf[128];
+    size_t n = strlen(s);
+    if (n >= sizeof buf) { asm_error(a, "movem: register list too long"); return -1; }
+    memcpy(buf, s, n + 1);
+    char *p = buf;
+    for (;;) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        char item[32];
+        int k = 0;
+        while (*p && *p != '/' && k + 1 < (int)sizeof item) item[k++] = *p++;
+        item[k] = 0;
+        if (*p == '/') p++;
+        /* item = reg or reg-reg */
+        char *dash = strchr(item, '-');
+        int is_addr;
+        int r1 = parse_regname(item, &is_addr);
+        if (r1 < 0 && dash) {
+            *dash = 0;
+            r1 = parse_regname(item, &is_addr);
+            int is_addr2;
+            int r2 = parse_regname(dash + 1, &is_addr2);
+            if (r1 < 0 || r2 < 0 || is_addr != is_addr2 || r2 < r1) {
+                asm_error(a, "movem: bad register range '%s'", item);
+                return -1;
+            }
+            for (int r = r1; r <= r2; r++) *mask |= (uint16_t)(1u << (r + (is_addr ? 8 : 0)));
+        } else {
+            if (r1 < 0) { asm_error(a, "movem: bad register '%s'", item); return -1; }
+            *mask |= (uint16_t)(1u << (r1 + (is_addr ? 8 : 0)));
+        }
+    }
+    if (!*mask) { asm_error(a, "movem: empty register list"); return -1; }
+    return 0;
+}
+
+static int is_reglist(const char *s) {
+    char c0 = s[0];
+    if (!((c0 == 'd' || c0 == 'D' || c0 == 'a' || c0 == 'A') &&
+          s[1] >= '0' && s[1] <= '7')) return 0;
+    return 1;
+}
+
+static uint16_t reverse16(uint16_t v) {
+    uint16_t r = 0;
+    for (int i = 0; i < 16; i++) if (v & (1u << i)) r |= (uint16_t)(1u << (15 - i));
+    return r;
+}
+
+static int enc_movem(Asm *a, const char *suf, char **ops, int nops) {
+    if (nops != 2) { asm_error(a, "movem expects reglist,<ea> or <ea>,reglist"); return -1; }
+    int size = size_from_suffix(a, suf, 1);
+    if (size < 0) return -1;
+    if (size == 0) size = 4; /* default .l */
+    if (size == 1) { asm_error(a, "movem requires .w or .l"); return -1; }
+    int dr; const char *list_s; const char *ea_s;
+    if (is_reglist(ops[0])) { dr = 0; list_s = ops[0]; ea_s = ops[1]; }
+    else if (is_reglist(ops[1])) { dr = 1; list_s = ops[1]; ea_s = ops[0]; }
+    else { asm_error(a, "movem: one operand must be a register list"); return -1; }
+    uint16_t mask;
+    if (parse_reglist(a, list_s, &mask) != 0) return -1;
+    EA ea;
+    if (parse_ea(a, ea_s, &ea) != 0) return -1;
+    if (ea.is_imm || (ea.mode == 7 && (ea.reg == 2 || ea.reg == 3)) ||
+        ea.mode == 0 || ea.mode == 1) {
+        asm_error(a, "movem: bad addressing mode"); return -1;
+    }
+    if (dr == 1 && ea.mode == 4) { asm_error(a, "movem: predecrement only valid register-to-memory"); return -1; }
+    if (dr == 0 && ea.mode == 4) mask = reverse16(mask);
+    out16(a, (uint16_t)(0x4880 | (dr << 10) | ((size == 4) << 6) |
+                        (ea.mode << 3) | ea.reg));
+    ea_emit(a, &ea, size);
+    out16(a, mask);
+    return 0;
+}
+
+/* ---- bit operations ----
+ * dynamic: 0000 ddd 1 kk mmm rrr   static: 0000 1000 kk mmm rrr + imm word */
+static int enc_bitop(Asm *a, int kind, const char *name, char **ops, int nops) {
+    if (nops != 2) { asm_error(a, "%s expects bit,<ea>", name); return -1; }
+    EA bit, ea;
+    if (parse_ea(a, ops[0], &bit) != 0) return -1;
+    if (parse_ea(a, ops[1], &ea) != 0) return -1;
+    if (ea.is_imm || ea.mode == 1 || (ea.mode == 7 && (ea.reg == 2 || ea.reg == 3))) {
+        asm_error(a, "%s: bad destination addressing mode", name);
+        return -1;
+    }
+    if (bit.is_imm) { /* static form */
+        if (a->emit && !bit.undefined && (bit.value < 0 || bit.value > 31))
+            asm_error(a, "%s: bit number out of range (%lld)", name, (long long)bit.value);
+        out16(a, (uint16_t)(0x0800 | (kind << 6) | (ea.mode << 3) | ea.reg));
+        ea_emit(a, &ea, 1);
+        emit_imm(a, &bit, 2);
+        return 0;
+    }
+    /* dynamic form: bit number in Dn */
+    if (bit.mode != 0) { asm_error(a, "%s: bit number must be #n or Dn", name); return -1; }
+    if (kind != 0 && !ea_is_data_alterable(&ea)) {
+        asm_error(a, "%s: destination must be data-alterable", name);
+        return -1;
+    }
+    if (kind == 0 && !ea_is_data(&ea)) {
+        asm_error(a, "btst: destination must be a data mode", name);
+        return -1;
+    }
+    out16(a, (uint16_t)(0x0100 | (kind << 6) | (bit.reg << 9) |
+                        (ea.mode << 3) | ea.reg));
+    ea_emit(a, &ea, 1);
+    return 0;
+}
+
+/* ---- BCD / addx/subx: register or predecrement pair ---- */
+static int enc_pair(Asm *a, uint16_t base, const char *name, int with_size,
+                    const char *suf, char **ops, int nops) {
+    int size = 1;
+    if (with_size) {
+        size = size_from_suffix(a, suf, 1);
+        if (size < 0) return -1;
+        if (size == 0) size = 2;
+    }
+    if (nops != 2) { asm_error(a, "%s expects two operands", name); return -1; }
+    EA x, y;
+    if (parse_ea(a, ops[0], &x) != 0) return -1;
+    if (parse_ea(a, ops[1], &y) != 0) return -1;
+    if (x.mode == 0 && y.mode == 0) { /* Dx,Dy */
+        out16(a, (uint16_t)(base | (y.reg << 9) |
+                            (with_size ? (size_bits(size) << 6) : 0) | x.reg));
+        return 0;
+    }
+    if (x.mode == 4 && y.mode == 4) { /* -(Ax),-(Ay) */
+        out16(a, (uint16_t)((base | 0x08) | (y.reg << 9) |
+                            (with_size ? (size_bits(size) << 6) : 0) | x.reg));
+        return 0;
+    }
+    asm_error(a, "%s: operands must be Dn,Dn or -(An),-(An)", name);
+    return -1;
+}
+
+/* ---- cmpm (Ay)+,(Ax)+ : 1011 aaa 0 ss 001 mmm ---- */
+static int enc_cmpm(Asm *a, const char *suf, char **ops, int nops) {
+    int size = size_from_suffix(a, suf, 1);
+    if (size < 0) return -1;
+    if (size == 0) size = 2;
+    if (nops != 2) { asm_error(a, "cmpm expects (Ay)+,(Ax)+"); return -1; }
+    EA x, y;
+    if (parse_ea(a, ops[0], &x) != 0) return -1;
+    if (parse_ea(a, ops[1], &y) != 0) return -1;
+    if (x.mode != 3 || y.mode != 3) {
+        asm_error(a, "cmpm: both operands must be (An)+");
+        return -1;
+    }
+    out16(a, (uint16_t)(0xB008 | (y.reg << 9) | (size_bits(size) << 6) | x.reg));
+    return 0;
+}
+
+/* ---- chk <ea>,Dn : 0100 ddd 1 ss mmm rrr (ss 01=w, 11=l) ---- */
+static int enc_chk(Asm *a, const char *suf, char **ops, int nops) {
+    int size = size_from_suffix(a, suf, 1);
+    if (size < 0) return -1;
+    if (size == 0) size = 2;
+    if (size == 1) { asm_error(a, "chk requires .w or .l"); return -1; }
+    if (nops != 2) { asm_error(a, "chk expects <ea>,Dn"); return -1; }
+    EA src, dn;
+    if (parse_ea(a, ops[0], &src) != 0) return -1;
+    if (parse_ea(a, ops[1], &dn) != 0) return -1;
+    if (!ea_is_data(&src)) { asm_error(a, "chk: bad source addressing mode"); return -1; }
+    if (dn.mode != 0) { asm_error(a, "chk: destination must be a data register"); return -1; }
+    /* the emulator (like the real 68000) can only decode chk.l with Dn/abs.w */
+    if (size == 4 && !(src.mode == 0 || (src.mode == 7 && src.reg == 0)))
+        asm_error(a, "chk.l: source must be Dn or abs.w");
+    out16(a, (uint16_t)(0x4180 | (dn.reg << 9) | (size == 4 ? 0x40 : 0) |
+                        (src.mode << 3) | src.reg));
+    ea_emit(a, &src, size);
+    return 0;
+}
+
+/* ---- mulu/muls/divu/divs <ea>,Dn : source always .w ---- */
+static int enc_muldiv(Asm *a, uint16_t base, const char *name, char **ops, int nops) {
+    if (nops != 2) { asm_error(a, "%s expects <ea>,Dn", name); return -1; }
+    EA src, dn;
+    if (parse_ea(a, ops[0], &src) != 0) return -1;
+    if (parse_ea(a, ops[1], &dn) != 0) return -1;
+    if (!ea_is_data(&src)) { asm_error(a, "%s: bad source addressing mode", name); return -1; }
+    if (dn.mode != 0) { asm_error(a, "%s: destination must be a data register", name); return -1; }
+    out16(a, (uint16_t)(base | (dn.reg << 9) | (src.mode << 3) | src.reg));
+    ea_emit(a, &src, 2);
+    return 0;
+}
+
+/* ---- exg ---- */
+static int enc_exg(Asm *a, char **ops, int nops) {
+    if (nops != 2) { asm_error(a, "exg expects two registers"); return -1; }
+    EA x, y;
+    if (parse_ea(a, ops[0], &x) != 0) return -1;
+    if (parse_ea(a, ops[1], &y) != 0) return -1;
+    if (x.mode > 1 || y.mode > 1) { asm_error(a, "exg: operands must be registers"); return -1; }
+    int kind;
+    if (x.mode == 0 && y.mode == 0) kind = 0x08;      /* Dx,Dy */
+    else if (x.mode == 1 && y.mode == 1) kind = 0x09; /* Ax,Ay */
+    else kind = 0x11;                                 /* Dx,Ay or Ax,Dx */
+    out16(a, (uint16_t)(0xC100 | (y.reg << 9) | kind | x.reg));
+    return 0;
+}
+
+/* ---- link / unlk ---- */
+static int enc_link(Asm *a, char **ops, int nops) {
+    if (nops != 2) { asm_error(a, "link expects An,#disp"); return -1; }
+    EA an, disp;
+    if (parse_ea(a, ops[0], &an) != 0) return -1;
+    if (parse_ea(a, ops[1], &disp) != 0) return -1;
+    if (an.mode != 1) { asm_error(a, "link: first operand must be an address register"); return -1; }
+    if (!disp.is_imm) { asm_error(a, "link: displacement must be immediate"); return -1; }
+    out16(a, (uint16_t)(0x4E50 | an.reg));
+    emit_imm(a, &disp, 2);
+    return 0;
+}
+
 /* ---------- dispatcher ---------- */
 int asm_pattern_mnemonic(const char *mn) {
     return branch_cc(mn) >= 0 || db_cc(mn) >= 0 || s_cc(mn) >= 0;
@@ -786,16 +1091,85 @@ int encode_instruction(Asm *a, const char *mn, const char *suffix,
         return 0;
     }
 
+    /* shifts / rotates: type 0=AS 1=LS 2=ROX 3=RO; left = dr 1 */
+    if (ci_eq(mn, "asl")) return enc_shift(a, 0, 1, "asl", suffix, ops, nops);
+    if (ci_eq(mn, "asr")) return enc_shift(a, 0, 0, "asr", suffix, ops, nops);
+    if (ci_eq(mn, "lsl")) return enc_shift(a, 1, 1, "lsl", suffix, ops, nops);
+    if (ci_eq(mn, "lsr")) return enc_shift(a, 1, 0, "lsr", suffix, ops, nops);
+    if (ci_eq(mn, "roxl")) return enc_shift(a, 2, 1, "roxl", suffix, ops, nops);
+    if (ci_eq(mn, "roxr")) return enc_shift(a, 2, 0, "roxr", suffix, ops, nops);
+    if (ci_eq(mn, "rol"))  return enc_shift(a, 3, 1, "rol", suffix, ops, nops);
+    if (ci_eq(mn, "ror"))  return enc_shift(a, 3, 0, "ror", suffix, ops, nops);
+
+    if (ci_eq(mn, "movem")) return enc_movem(a, suffix, ops, nops);
+
+    if (ci_eq(mn, "btst")) return enc_bitop(a, 0, "btst", ops, nops);
+    if (ci_eq(mn, "bchg")) return enc_bitop(a, 1, "bchg", ops, nops);
+    if (ci_eq(mn, "bclr")) return enc_bitop(a, 2, "bclr", ops, nops);
+    if (ci_eq(mn, "bset")) return enc_bitop(a, 3, "bset", ops, nops);
+
+    if (ci_eq(mn, "abcd")) return enc_pair(a, 0xC100, "abcd", 0, NULL, ops, nops);
+    if (ci_eq(mn, "sbcd")) return enc_pair(a, 0x8100, "sbcd", 0, NULL, ops, nops);
+    if (ci_eq(mn, "addx")) return enc_pair(a, 0xD100, "addx", 1, suffix, ops, nops);
+    if (ci_eq(mn, "subx")) return enc_pair(a, 0x9100, "subx", 1, suffix, ops, nops);
+
+    if (ci_eq(mn, "nbcd")) {
+        if (nops != 1) { asm_error(a, "nbcd expects one operand"); return -1; }
+        EA ea;
+        if (parse_ea(a, ops[0], &ea) != 0) return -1;
+        if (!ea_is_data_alterable(&ea)) { asm_error(a, "nbcd: bad addressing mode"); return -1; }
+        out16(a, (uint16_t)(0x4800 | (ea.mode << 3) | ea.reg));
+        ea_emit(a, &ea, 1);
+        return 0;
+    }
+    if (ci_eq(mn, "cmpm")) return enc_cmpm(a, suffix, ops, nops);
+    if (ci_eq(mn, "chk"))  return enc_chk(a, suffix, ops, nops);
+
+    if (ci_eq(mn, "mulu")) return enc_muldiv(a, 0xC0C0, "mulu", ops, nops);
+    if (ci_eq(mn, "muls")) return enc_muldiv(a, 0xC1C0, "muls", ops, nops);
+    if (ci_eq(mn, "divu")) return enc_muldiv(a, 0x80C0, "divu", ops, nops);
+    if (ci_eq(mn, "divs")) return enc_muldiv(a, 0x81C0, "divs", ops, nops);
+
+    if (ci_eq(mn, "exg")) return enc_exg(a, ops, nops);
+    if (ci_eq(mn, "link")) return enc_link(a, ops, nops);
+    if (ci_eq(mn, "unlk")) {
+        if (nops != 1) { asm_error(a, "unlk expects An"); return -1; }
+        EA an;
+        if (parse_ea(a, ops[0], &an) != 0) return -1;
+        if (an.mode != 1) { asm_error(a, "unlk: operand must be an address register"); return -1; }
+        out16(a, (uint16_t)(0x4E58 | an.reg));
+        return 0;
+    }
+    if (ci_eq(mn, "pea")) {
+        if (nops != 1) { asm_error(a, "pea expects <ea>"); return -1; }
+        EA ea;
+        if (parse_ea(a, ops[0], &ea) != 0) return -1;
+        if (!ea_is_control(&ea)) { asm_error(a, "pea: source must be a control addressing mode"); return -1; }
+        out16(a, (uint16_t)(0x4840 | (ea.mode << 3) | ea.reg));
+        ea_emit(a, &ea, 4);
+        return 0;
+    }
+    if (ci_eq(mn, "tas")) {
+        if (nops != 1) { asm_error(a, "tas expects <ea>"); return -1; }
+        EA ea;
+        if (parse_ea(a, ops[0], &ea) != 0) return -1;
+        if (!ea_is_data_alterable(&ea)) { asm_error(a, "tas: bad addressing mode"); return -1; }
+        out16(a, (uint16_t)(0x4AC0 | (ea.mode << 3) | ea.reg));
+        ea_emit(a, &ea, 1);
+        return 0;
+    }
+
     /* pattern mnemonics */
     if ((cc = branch_cc(mn)) >= 0) {
         if (nops != 1) { asm_error(a, "%s expects a target", mn); return -1; }
-        int short_form = 0;
+        int short_form = 0, explicit = 0;
         if (suffix && *suffix) {
+            explicit = 1;
             if (ci_eq(suffix, "s")) short_form = 1;
             else if (ci_eq(suffix, "w")) short_form = 0;
             else { asm_error(a, "bad branch suffix '.%s' (use .s or .w)", suffix); return -1; }
         }
-        emit_branch(a, cc, ops[0], short_form);
+        emit_branch(a, cc, ops[0], short_form, explicit);
         return 0;
     }
     if ((cc = db_cc(mn)) >= 0) return enc_dbcc(a, cc, ops, nops);

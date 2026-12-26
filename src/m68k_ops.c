@@ -561,11 +561,13 @@ static void op_misc(M68k *c, uint16_t op) {
         c->pc = target;
         return;
     }
-    /* CHK <ea>,Dn : 0100 ddd 1 ss mmm rrr (data modes only; LEA below
-       owns 0x41C0 with control modes) */
+    /* CHK <ea>,Dn : 0100 ddd 1 ss mmm rrr.  CHK.W (ss=01) never collides
+       with LEA (ss=11); CHK.L (ss=11) shares LEA's encoding, so only Dn
+       and abs.w sources decode as CHK — LEA below takes the rest. */
     {
         int m7 = (op >> 3) & 7, r7 = op & 7;
-        if ((op & 0xF180) == 0x4180 && (m7 == 0 || (m7 == 7 && r7 <= 1))) {
+        if ((op & 0xF180) == 0x4180 &&
+            (((op >> 6) & 3) == 1 || m7 == 0 || (m7 == 7 && r7 == 0))) {
             int dn = (op >> 9) & 7;
             int size = (op & 0xC0) == 0xC0 ? 4 : 2;
             Ea e = EA(m7, r7, size);
