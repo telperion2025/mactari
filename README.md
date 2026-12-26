@@ -72,6 +72,16 @@ src/psg.c        src/fdc.c       sound, floppy/ACSI
 src/ikbd.c       src/blitter.c   input, blitter
 src/main.c                      headless host
 tests/                          unit + integration tests
+tools/asm68k                    68000 cross-assembler (flat binary or .o68)
+tools/ld68k                     linker: .o68 objects -> flat binary / TOS .PRG
+docs/                           design spec + DEVLOG (decision record)
+```
+
+Write test programs in 68000 assembly instead of hand-encoding opcodes:
+
+```sh
+tools/asm68k/build/asm68k -o demo.bin tools/asm68k/examples/vbl_demo.s
+./build/st-emu --bin demo.bin --load 0 --frames 3 --ppm frame.ppm
 ```
 
 ## Known limitations

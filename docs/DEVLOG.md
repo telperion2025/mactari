@@ -28,7 +28,10 @@ That table is now pinned in spec §8.2.
   were wrong several times (SUBQ `0x5361`→`0x5341`, MOVE.L D1,abs `0x23F9`→
   `0x23C1`, MOVE.L D0,(A0)+ `0x2180`→`0x20C0`). The emulator was right; the
   tests were wrong. Lesson recorded: hand-assembling 68000 is error-prone —
-  later sessions should add a tiny assembler (asm68k) instead of hand-encoding.
+  the repo now ships a real cross-assembler, `tools/asm68k` (plus `tools/ld68k`
+  for `.o68` objects → flat binary or TOS `.PRG`), with examples
+  (`tools/asm68k/examples/vbl_demo.s`) that run on the emulator and are
+  pixel-verified by `tools/asm68k/tests/test_emulator.c`.
 - Real emulator bug found: `0x4AFC` (ILLEGAL) was decoded as TAS because the
   TST/TAS mask matched first. Fixed by checking ILLEGAL explicitly first.
 - Real emulator bug: static bit ops / immediate sub-encoding in the `0x0xxx`
