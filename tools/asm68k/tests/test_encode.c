@@ -189,8 +189,8 @@ int main(void) {
     CASE("nbcd d0",         "nbcd d0\n", 0x48, 0x00);
     CASE("addx.w d0,d1",    "addx.w d0,d1\n", 0xD3, 0x40);
     CASE("subx.l -(a0),-(a1)", "subx.l -(a0),-(a1)\n", 0x93, 0x88);
-    CASE("cmpm.b (a0)+,(a1)+", "cmpm.b (a0)+,(a1)+\n", 0xB2, 0x08);
-    CASE("cmpm.l (a2)+,(a3)+", "cmpm.l (a2)+,(a3)+\n", 0xB6, 0x8A);
+    CASE("cmpm.b (a0)+,(a1)+", "cmpm.b (a0)+,(a1)+\n", 0xB3, 0x08);
+    CASE("cmpm.l (a2)+,(a3)+", "cmpm.l (a2)+,(a3)+\n", 0xB7, 0x8A);
     CASE("chk d0,d1",       "chk d0,d1\n", 0x43, 0x80);
     CASE("chk.l d2,d0",     "chk.l d2,d0\n", 0x41, 0xC2);
     CASE("mulu d0,d1",      "mulu d0,d1\n", 0xC2, 0xC0);
@@ -199,9 +199,9 @@ int main(void) {
     CASE("divs (a0),d0",    "divs (a0),d0\n", 0x81, 0xD0);
 
     /* --- exg / link / unlk / pea / tas / move usp / ccr-sr --- */
-    CASE("exg d0,d1",  "exg d0,d1\n", 0xC3, 0x08);
-    CASE("exg a0,a1",  "exg a0,a1\n", 0xC3, 0x09);
-    CASE("exg d0,a1",  "exg d0,a1\n", 0xC3, 0x11);
+    CASE("exg d0,d1",  "exg d0,d1\n", 0xC1, 0x41);
+    CASE("exg a0,a1",  "exg a0,a1\n", 0xC1, 0x49);
+    CASE("exg d0,a1",  "exg d0,a1\n", 0xC1, 0x89);
     CASE("link a6,#-8", "link a6,#-8\n", 0x4E, 0x56, 0xFF, 0xF8);
     CASE("unlk a6",    "unlk a6\n", 0x4E, 0x5E);
     CASE("pea (a0)",   "pea (a0)\n", 0x48, 0x50);

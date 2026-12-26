@@ -26,8 +26,8 @@ jobs:
         run: make -C tools/ld68k CFLAGS="-std=gnu11 -O2 -Wall -I../asm68k/include"
       - name: Run asm68k emulator integration tests (C)
         run: |
-          make -C tools/asm68k build/test_emulator build/test_emulator_vbl CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
-          (cd tools/asm68k && ./build/test_emulator && ./build/test_emulator_vbl)
+          make -C tools/asm68k build/test_emulator build/test_emulator_vbl build/test_emulator_selftest CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+          (cd tools/asm68k && ./build/test_emulator && ./build/test_emulator_vbl && ./build/test_emulator_selftest)
       - name: Run ld68k link integration test (C)
         run: |
           make -C tools/ld68k build/test_link build/linked_demo.prg CFLAGS="-std=gnu11 -O2 -Wall -I../asm68k/include"
@@ -84,5 +84,4 @@ jobs:
           cmp /tmp/parity/c/linked_demo.prg /tmp/parity/p/linked_demo.prg
           echo "All toolchain outputs byte-identical"
 
-# Known pre-existing failure (fails identically in C and Pascal) not run here:
-#   tools/asm68k/tests/test_emulator_selftest
+# All unit and integration tests (including test_emulator_selftest) pass in CI.

@@ -192,8 +192,8 @@ begin
   Case_('nbcd d0',         'nbcd d0' + #10, [$48, $00]);
   Case_('addx.w d0,d1',    'addx.w d0,d1' + #10, [$D3, $40]);
   Case_('subx.l -(a0),-(a1)', 'subx.l -(a0),-(a1)' + #10, [$93, $88]);
-  Case_('cmpm.b (a0)+,(a1)+', 'cmpm.b (a0)+,(a1)+' + #10, [$B2, $08]);
-  Case_('cmpm.l (a2)+,(a3)+', 'cmpm.l (a2)+,(a3)+' + #10, [$B6, $8A]);
+  Case_('cmpm.b (a0)+,(a1)+', 'cmpm.b (a0)+,(a1)+' + #10, [$B3, $08]);
+  Case_('cmpm.l (a2)+,(a3)+', 'cmpm.l (a2)+,(a3)+' + #10, [$B7, $8A]);
   Case_('chk d0,d1',       'chk d0,d1' + #10, [$43, $80]);
   Case_('chk.l d2,d0',     'chk.l d2,d0' + #10, [$41, $C2]);
   Case_('mulu d0,d1',      'mulu d0,d1' + #10, [$C2, $C0]);
@@ -201,9 +201,9 @@ begin
   Case_('divu d1,d2',      'divu d1,d2' + #10, [$84, $C1]);
   Case_('divs (a0),d0',    'divs (a0),d0' + #10, [$81, $D0]);
 
-  Case_('exg d0,d1',  'exg d0,d1' + #10, [$C3, $08]);
-  Case_('exg a0,a1',  'exg a0,a1' + #10, [$C3, $09]);
-  Case_('exg d0,a1',  'exg d0,a1' + #10, [$C3, $11]);
+  Case_('exg d0,d1',  'exg d0,d1' + #10, [$C1, $41]);
+  Case_('exg a0,a1',  'exg a0,a1' + #10, [$C1, $49]);
+  Case_('exg d0,a1',  'exg d0,a1' + #10, [$C1, $89]);
   Case_('link a6,#-8', 'link a6,#-8' + #10, [$4E, $56, $FF, $F8]);
   Case_('unlk a6',    'unlk a6' + #10, [$4E, $5E]);
   Case_('pea (a0)',   'pea (a0)' + #10, [$48, $50]);

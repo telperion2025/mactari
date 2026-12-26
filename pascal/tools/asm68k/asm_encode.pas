@@ -1178,8 +1178,8 @@ begin
     if (a^.emit <> 0) and (bit.undefined = 0) and ((bit.value < 0) or (bit.value > 31)) then
       asm_error(a, name + ': bit number out of range (' + IntToStr(bit.value) + ')');
     out16(a, Word($0800 or (kind shl 6) or (ea.mode shl 3) or ea.reg));
-    ea_emit(a, @ea, 1);
     emit_imm(a, @bit, 2);
+    ea_emit(a, @ea, 1);
     Exit(0);
   end;
   if bit.mode <> 0 then begin asm_error(a, name + ': bit number must be #n or Dn'); Exit(-1); end;
@@ -1246,7 +1246,7 @@ begin
     asm_error(a, 'cmpm: both operands must be (An)+');
     Exit(-1);
   end;
-  out16(a, Word($B008 or (y.reg shl 9) or (size_bits(size) shl 6) or x.reg));
+  out16(a, Word($B108 or (y.reg shl 9) or (size_bits(size) shl 6) or x.reg));
   Result := 0;
 end;
 
@@ -1297,7 +1297,7 @@ begin
   if (x.mode = 0) and (y.mode = 0) then kind := $08
   else if (x.mode = 1) and (y.mode = 1) then kind := $09
   else kind := $11;
-  out16(a, Word($C100 or (y.reg shl 9) or kind or x.reg));
+  out16(a, Word($C100 or (x.reg shl 9) or (kind shl 3) or y.reg));
   Result := 0;
 end;
 

@@ -557,6 +557,7 @@ begin
     iw := m68k_fetch16(c);
     bit := iw and 31;
     if mode = 0 then esz := 4 else esz := 1;
+    if mode <> 0 then bit := bit and 7;
     e := m68k_decode_ea_pub(c, mode, reg, esz);
     v := m68k_ea_read(c, @e, esz);
     m68k_set_flag(c, SR_Z, ((v shr bit) and 1) = 0);
@@ -575,6 +576,7 @@ begin
     mode := (op shr 3) and 7;
     reg := op and 7;
     if mode = 0 then esz := 4 else esz := 1;
+    if mode <> 0 then bit := bit and 7;
     e := m68k_decode_ea_pub(c, mode, reg, esz);
     v := m68k_ea_read(c, @e, esz);
     m68k_set_flag(c, SR_Z, ((v shr bit) and 1) = 0);
@@ -845,7 +847,7 @@ begin
     do_sub(c, v, c^.a[reg], 4, False);
     Exit;
   end;
-  if (((op shr 3) and 7) = 1) and (mode = 3) then
+  if ((op and $0100) <> 0) and (mode = 1) then
   begin
     size := sz_of((op shr 6) and 3);
     if size = 1 then s := m68k_read8(c, c^.a[sreg])
@@ -892,7 +894,7 @@ begin
   reg := (op shr 9) and 7;
   mode := (op shr 3) and 7;
   sreg := op and 7;
-  if (op and $01C0) = $01C0 then
+  if ((op and $FF00) = $C100) and ((op and $0100) <> 0) and ((op and $00C0) <> $00C0) then
   begin
     kind := (op shr 3) and $1F;
     case kind of
@@ -1234,8 +1236,7 @@ begin
   else
     r := old;
   end;
-  if kind <> 1 then
-    m68k_ea_write(c, @e, r, size);
+  m68k_ea_write(c, @e, r, size);
 end;
 
 procedure op_misc(c: PM68k; op: Word);
