@@ -108,6 +108,49 @@ int main(void) {
         CHECK(m->cpu.d[3] == 99);
         machine_destroy(m);
     }
+    /* Test 6: CMP/ADDI must not consume the X flag (regression: EmuTOS boot
+       loop spun forever because CMPA.L with X=1 never set Z) */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x207C, 0x0000, 0x0200,     /* MOVE.L #$200,A0 */
+            0x303C, 0xFFFF,             /* MOVE.W #$FFFF,D0 */
+            0x0640, 0x0001,             /* ADDI.W #1,D0 -> D0=0, X=1 (carry) */
+            0xB1FC, 0x0000, 0x0200,     /* CMPA.L #$200,A0 -> Z must be 1 despite X */
+            0x40C0,                     /* MOVE.W SR,D0 */
+            0x7200,                     /* MOVEQ #0,D1 */
+            0x0641, 0x0000,             /* ADDI.W #0,D1 -> Z must be 1 despite X */
+            0x40C2,                     /* MOVE.W SR,D2 */
+            0x4E75,
+        };
+        load(m, 0x1000, code, 16);
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 20; i++) m68k_step(&m->cpu);
+        CHECK((m->cpu.d[0] & 0x04) != 0); /* Z set by CMPA.L with X=1 */
+        CHECK((m->cpu.d[2] & 0x04) != 0); /* Z set by ADDI.W with X=1 */
+        machine_destroy(m);
+    }
+    /* Test 7: MOVEM.L push/pop round-trip (68000 mask: bit15=D0..bit0=A7) */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x203C, 0x1111, 0x1111, /* MOVE.L #$11111111,D0 */
+            0x223C, 0x2222, 0x2222, /* MOVE.L #$22222222,D1 */
+            0x207C, 0xAAAA, 0x0000, /* MOVEA.L #$AAAA0000,A0 */
+            0x227C, 0xBBBB, 0x0000, /* MOVEA.L #$BBBB0000,A1 */
+            0x48E7, 0xC0C0,         /* MOVEM.L D0-D1/A0-A1,-(A7) */
+            0x4CDF, 0x3030,         /* MOVEM.L (A7)+,D2-D3/A2-A3 */
+        };
+        load(m, 0x1000, code, 16);
+        boot(m, 0x2000, 0x1000);
+        for (int i = 0; i < 20; i++) m68k_step(&m->cpu);
+        CHECK(m->cpu.d[2] == 0x11111111);
+        CHECK(m->cpu.d[3] == 0x22222222);
+        CHECK(m->cpu.a[2] == 0xAAAA0000);
+        CHECK(m->cpu.a[3] == 0xBBBB0000);
+        CHECK(m->cpu.ssp == 0x2000); /* push+pop balanced */
+        machine_destroy(m);
+    }
     if (failures == 0) printf("test_m68k: ALL PASS\n");
     return failures ? 1 : 0;
 }

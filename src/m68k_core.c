@@ -33,9 +33,9 @@ void m68k_set_nz(M68k *c, uint32_t val, int size) {
 }
 
 /* add: r = s + d (+x). size in {1,2,4} */
-void m68k_set_nzxc_add(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size) {
+void m68k_set_nzxc_add(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size, int use_x) {
     uint32_t m = mask_of(size), sb = sign_bit(size);
-    uint64_t full = (uint64_t)(s & m) + (uint64_t)(d & m) + (m68k_get_flag(c, SR_X) ? 1 : 0);
+    uint64_t full = (uint64_t)(s & m) + (uint64_t)(d & m) + ((use_x && m68k_get_flag(c, SR_X)) ? 1 : 0);
     uint32_t res = (uint32_t)full & m;
     m68k_set_flag(c, SR_C, full > m);
     m68k_set_flag(c, SR_X, full > m);
@@ -44,9 +44,9 @@ void m68k_set_nzxc_add(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size) {
 }
 
 /* sub: r = d - s (-x) */
-void m68k_set_nzxc_sub(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size) {
+void m68k_set_nzxc_sub(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size, int use_x) {
     uint32_t m = mask_of(size), sb = sign_bit(size);
-    uint64_t full = (uint64_t)(d & m) - (uint64_t)(s & m) - (m68k_get_flag(c, SR_X) ? 1 : 0);
+    uint64_t full = (uint64_t)(d & m) - (uint64_t)(s & m) - ((use_x && m68k_get_flag(c, SR_X)) ? 1 : 0);
     uint32_t res = (uint32_t)full & m;
     m68k_set_flag(c, SR_C, (int64_t)full < 0);
     m68k_set_flag(c, SR_X, (int64_t)full < 0);
@@ -87,15 +87,15 @@ int m68k_check_cc(M68k *c, int cc) {
 
 /* ---------- exceptions ---------- */
 static void push16(M68k *c, uint16_t v) {
-    uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+    uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
     sp -= 2;
-    if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+    if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
     m68k_write16(c, sp, v);
 }
 static void push32(M68k *c, uint32_t v) {
-    uint32_t sp = (c->sr & SR_S) ? c->ssp : c->usp;
+    uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
     sp -= 4;
-    if (c->sr & SR_S) c->ssp = sp; else c->usp = sp;
+    if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
     m68k_write32(c, sp, v);
 }
 void m68k_push32_pub(M68k *c, uint32_t v) { push32(c, v); } /* used by ops needing 32-bit push */

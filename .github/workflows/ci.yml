@@ -24,10 +24,14 @@ jobs:
         run: make -C tools/asm68k test CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
       - name: Build ld68k (C)
         run: make -C tools/ld68k CFLAGS="-std=gnu11 -O2 -Wall -I../asm68k/include"
-      - name: Run asm68k emulator integration test (C)
+      - name: Run asm68k emulator integration tests (C)
         run: |
-          make -C tools/asm68k build/test_emulator CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
-          (cd tools/asm68k && ./build/test_emulator)
+          make -C tools/asm68k build/test_emulator build/test_emulator_vbl CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+          (cd tools/asm68k && ./build/test_emulator && ./build/test_emulator_vbl)
+      - name: Run ld68k link integration test (C)
+        run: |
+          make -C tools/ld68k build/test_link build/linked_demo.prg CFLAGS="-std=gnu11 -O2 -Wall -I../asm68k/include"
+          (cd tools/ld68k && ./build/test_link)
 
   pascal-tests:
     runs-on: ubuntu-latest
@@ -80,6 +84,5 @@ jobs:
           cmp /tmp/parity/c/linked_demo.prg /tmp/parity/p/linked_demo.prg
           echo "All toolchain outputs byte-identical"
 
-# Known pre-existing failures (fail identically in C and Pascal, upstream of the
-# Pascal port) are intentionally not run here:
-#   tools/asm68k/tests/test_emulator_vbl, test_emulator_selftest, tools/ld68k/tests/test_link
+# Known pre-existing failure (fails identically in C and Pascal) not run here:
+#   tools/asm68k/tests/test_emulator_selftest

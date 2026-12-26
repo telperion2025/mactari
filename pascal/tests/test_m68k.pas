@@ -91,6 +91,30 @@ begin
   Check(m^.cpu.d[3] = 99, 't5 d3');
   machine_destroy(m);
 
+  { Test 6: CMP/ADDI must not consume the X flag (EmuTOS boot loop regression) }
+  m := mk;
+  load(m, $1000, [$207C, $0000, $0200, $303C, $FFFF, $0640, $0001,
+                  $B1FC, $0000, $0200, $40C0, $7200, $0641, $0000, $40C2, $4E75], 16);
+  boot(m, $8000, $1000);
+  for i := 1 to 20 do m68k_step(@m^.cpu);
+  Check((m^.cpu.d[0] and $04) <> 0, 't6 cmpa Z with X=1');
+  Check((m^.cpu.d[2] and $04) <> 0, 't6 addi Z with X=1');
+  machine_destroy(m);
+
+  { Test 7: MOVEM.L push/pop round-trip (68000 mask: bit15=D0..bit0=A7) }
+  m := mk;
+  load(m, $1000, [$203C, $1111, $1111, $223C, $2222, $2222,
+                  $207C, $AAAA, $0000, $227C, $BBBB, $0000,
+                  $48E7, $C0C0, $4CDF, $3030], 16);
+  boot(m, $2000, $1000);
+  for i := 1 to 20 do m68k_step(@m^.cpu);
+  Check(m^.cpu.d[2] = $11111111, 't7 d2');
+  Check(m^.cpu.d[3] = $22222222, 't7 d3');
+  Check(m^.cpu.a[2] = $AAAA0000, 't7 a2');
+  Check(m^.cpu.a[3] = $BBBB0000, 't7 a3');
+  Check(m^.cpu.ssp = $2000, 't7 ssp balanced');
+  machine_destroy(m);
+
   if failures = 0 then WriteLn('test_m68k: ALL PASS');
   if failures <> 0 then Halt(1);
 end.

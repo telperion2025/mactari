@@ -1100,7 +1100,7 @@ begin
         Exit(-1);
       end;
       for r := r1 to r2 do
-        mask := mask or Word(1 shl (r + Ord(is_addr) * 8));
+        mask := mask or Word(1 shl (15 - (r + Ord(is_addr) * 8)));
     end
     else
     begin
@@ -1109,7 +1109,7 @@ begin
         asm_error(a, 'movem: bad register ''' + item + '''');
         Exit(-1);
       end;
-      mask := mask or Word(1 shl (r1 + Ord(is_addr) * 8));
+      mask := mask or Word(1 shl (15 - (r1 + Ord(is_addr) * 8)));
     end;
   end;
   if mask = 0 then
@@ -1125,18 +1125,6 @@ begin
   Result := (Length(s) >= 2) and
             ((s[1] = 'd') or (s[1] = 'D') or (s[1] = 'a') or (s[1] = 'A')) and
             (s[2] >= '0') and (s[2] <= '7');
-end;
-
-function reverse16(v: Word): Word;
-var
-  r: Word;
-  i: Integer;
-begin
-  r := 0;
-  for i := 0 to 15 do
-    if (v and Word(1 shl i)) <> 0 then
-      r := r or Word(1 shl (15 - i));
-  Result := r;
 end;
 
 function enc_movem(a: PAsmState; const suf: string; const ops: array of string; nops: Integer): Integer;
@@ -1167,7 +1155,6 @@ begin
     asm_error(a, 'movem: predecrement only valid register-to-memory');
     Exit(-1);
   end;
-  if (dr = 0) and (ea.mode = 4) then mask := reverse16(mask);
   out16(a, Word($4880 or (dr shl 10) or (Ord(size = 4) shl 6) or (ea.mode shl 3) or ea.reg));
   ea_emit(a, @ea, size);
   out16(a, mask);

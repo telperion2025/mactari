@@ -55,8 +55,8 @@ void m68k_write32(M68k *c, uint32_t addr, uint32_t v);
 void m68k_set_flag(M68k *c, uint16_t mask, int on);
 int  m68k_get_flag(const M68k *c, uint16_t mask);
 void m68k_set_nz(M68k *c, uint32_t val, int size);
-void m68k_set_nzxc_add(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size);
-void m68k_set_nzxc_sub(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size);
+void m68k_set_nzxc_add(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size, int use_x);
+void m68k_set_nzxc_sub(M68k *c, uint32_t s, uint32_t d, uint32_t r, int size, int use_x);
 int  m68k_check_cc(M68k *c, int cc);
 
 void m68k_decode_ops(M68k *c, uint16_t op); /* big decoder (m68k_ops.c) */

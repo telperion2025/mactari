@@ -113,3 +113,29 @@ That table is now pinned in spec §8.2.
 - Stale `.o` files after header changes caused phantom struct corruption
   (`frame = 0xFF000000`); `make clean && make` resolved it. Lesson: when a
   struct header changes, always clean-build.
+
+## 9. EmuTOS boot hang — fixed (4 CPU bugs)
+
+EmuTOS 1.3 spun at `0xE001A2` forever. Root causes, all in the 68000 core
+(fixed in both C and Pascal):
+
+1. **CMP/ADD ignored `set_x` when setting flags**: `m68k_set_nzxc_add/sub`
+   recomputed the result with the X flag unconditionally, so CMPA.L with X=1
+   never set Z and the boot memory-clear loop never terminated.
+   Fix: thread `use_x` through the flag setters.
+2. **SSP/A7 aliasing clobbered direct SSP updates**: `sync_a7_out()` restored
+   `ssp` from the stale `a[7]` after JSR/RTS/RTE/push, so JSR's pushed return
+   address was effectively lost (RTS then popped garbage). Fix: all direct stack
+   accesses go through `a[7]` in supervisor mode.
+3. **MOVEM mask bit order**: emulator/assembler used bit j = register j for
+   non-predecrement forms; real 68000 uses bit 15-r. Fixed in emulator (C+Pascal)
+   and asm68k encoder (C+Pascal); encoder test mask updated to $C0C0-style.
+4. **CHK decoded with the wrong opcode mask** (`$F180/$4180`, catching LEA
+   forms) and trapped on the wrong condition (`dv < sv` instead of
+   `dv < 0 || dv > sv`). Also: ORI/ANDI/EORI to CCR/SR were not special-cased
+   (decoded as immediate-to-abs.l), so `andi.w #$f8ff,sr` never lowered IPL.
+
+Result: `test_emulator_vbl` and `test_link` now PASS (were failing upstream),
+EmuTOS boots through init into its delay loops (pc past `0xE0B2DE`), all unit
+tests pass, C/Pascal toolchain output still byte-identical.
+`test_emulator_selftest` still reports errors (pre-existing, unchanged).
