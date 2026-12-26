@@ -107,13 +107,29 @@ LF: m68k_raise_exception(c, 11); return; /* Line 1111 */
    0x0xxx — immediate ops and static bit ops
    ============================================================ */
 static void op_immediate(M68k *c, uint16_t op) {
-    /* static bit ops: 0000 10kk ... (bit 8 set) */
-    if (op & 0x0100) {
+    /* static bit ops: 0000 1000 kk.. (bits 11-8 = 1000) — bit number in next word */
+    if ((op & 0x0F00) == 0x0800) {
         int kind = (op >> 6) & 3; /* 0=BTST 1=BCHG 2=BCLR 3=BSET */
         int mode = (op >> 3) & 7, reg = op & 7;
         uint16_t iw = m68k_fetch16(c);
         int bit = iw & 31;
         int esz = (mode == 0) ? 4 : 1; /* register direct -> long, else byte */
+        Ea e = EA(mode, reg, esz);
+        uint32_t v = m68k_ea_read(c, &e, esz);
+        int b = (int)((v >> bit) & 1);
+        m68k_set_flag(c, SR_Z, !b);
+        if (kind == 1) m68k_ea_write(c, &e, v ^ (1u << bit), esz);
+        else if (kind == 2) m68k_ea_write(c, &e, v & ~(1u << bit), esz);
+        else if (kind == 3) m68k_ea_write(c, &e, v | (1u << bit), esz);
+        return;
+    }
+    /* dynamic bit ops: 0000 ddd 1 kk mmm rrr (bit 8 set, bit 11 clear) */
+    if (op & 0x0100) {
+        int kind = (op >> 6) & 3;
+        int dn = (op >> 9) & 7;
+        int mode = (op >> 3) & 7, reg = op & 7;
+        int bit = (int)(c->d[dn] & 31);
+        int esz = (mode == 0) ? 4 : 1;
         Ea e = EA(mode, reg, esz);
         uint32_t v = m68k_ea_read(c, &e, esz);
         int b = (int)((v >> bit) & 1);
@@ -415,12 +431,12 @@ static void op_shift(M68k *c, uint16_t op) {
     int dr = (op >> 8) & 1;   /* 0=right 1=left */
     int ir = (op >> 5) & 1;   /* 0=immediate count 1=register count */
 
-    if ((op & 0x00C0) == 0x00C0) { /* memory shift: one bit only */
+    if ((op & 0x00C0) == 0x00C0) { /* memory shift: one bit only; type in bits 11-9 */
         int mode = (op >> 3) & 7, sreg = op & 7;
         Ea e = EA(mode, sreg, 2);
         uint32_t v = m68k_ea_read(c, &e, 2);
         uint32_t r;
-        int real_type = type;
+        int real_type = (op >> 9) & 3;
         uint32_t m = 0xFFFF;
         if (dr) { /* left */
             if (real_type == 0) { /* ASL */
@@ -545,6 +561,24 @@ static void op_misc(M68k *c, uint16_t op) {
         c->pc = target;
         return;
     }
+    /* CHK <ea>,Dn : 0100 ddd 1 ss mmm rrr (data modes only; LEA below
+       owns 0x41C0 with control modes) */
+    {
+        int m7 = (op >> 3) & 7, r7 = op & 7;
+        if ((op & 0xF180) == 0x4180 && (m7 == 0 || (m7 == 7 && r7 <= 1))) {
+            int dn = (op >> 9) & 7;
+            int size = (op & 0xC0) == 0xC0 ? 4 : 2;
+            Ea e = EA(m7, r7, size);
+            uint32_t s = m68k_ea_read(c, &e, size);
+            int32_t sv = (size == 2) ? (int32_t)(int16_t)s : (int32_t)s;
+            int32_t dv = (size == 2) ? (int32_t)(int16_t)c->d[dn] : (int32_t)c->d[dn];
+            if (sv < 0 || dv < sv) { m68k_raise_exception(c, 6); return; }
+            m68k_set_flag(c, SR_N, sv < 0);
+            m68k_set_flag(c, SR_Z, dv == sv);
+            m68k_set_flag(c, SR_V, 0); m68k_set_flag(c, SR_C, 0);
+            return;
+        }
+    }
     /* LEA */
     if ((op & 0x01C0) == 0x01C0) {
         int areg = (op >> 9) & 7;
@@ -666,34 +700,42 @@ static void op_misc(M68k *c, uint16_t op) {
         }
         /* else MOVEM reg->mem */
     }
-    if ((op & 0x0FC0) == 0x0880 || (op & 0x0FC0) == 0x0C80) {
-        /* MOVEM */
-        int dir = (op & 0x0040) ? 1 : 0; /* 1 = mem->reg */
+    if ((op & 0x4B80) == 0x4880 && mode != 0) {
+        /* MOVEM: 0100 1 dr 1 ss mmm rrr — bit 7 always 1, size = bit 6 (0=.w, 1=.l).
+           (mode 0 with these opcodes is EXT, handled above) */
+        int dir = (op >> 10) & 1;      /* 1 = mem->reg */
+        int size = (op & 0x40) ? 4 : 2;
         uint16_t mask = m68k_fetch16(c);
-        if (mode == 4 && !dir) {
-            /* predecrement: reversed order */
-            int i;
-            for (i = 15; i >= 0; i--) {
+        if (!dir && mode == 4) {
+            /* predecrement: the assembler stores the mask bit-reversed
+               (stored bit i = logical bit 15-i); A7 ends up at the lowest
+               address, so iterate stored bits ascending */
+            for (int i = 0; i < 16; i++) {
                 if (!(mask & (1u << i))) continue;
-                c->a[reg] -= 4;
-                int r = (i >= 8) ? (i - 8) : -1;
-                if (i >= 8) m68k_write32(c, c->a[reg], c->a[r]); else m68k_write32(c, c->a[reg], c->d[r]);
+                c->a[reg] -= size;
+                int j = 15 - i;
+                uint32_t v = (j < 8) ? c->d[j] : c->a[j - 8];
+                if (size == 2) m68k_write16(c, c->a[reg], (uint16_t)v);
+                else           m68k_write32(c, c->a[reg], v);
             }
             return;
         }
-        Ea e = EA(mode, reg, 4);
+        Ea e = EA(mode, reg, size);
         uint32_t addr = e.addr;
-        int i;
-        if (!dir) {
-            for (i = 0; i < 16; i++) {
+        if (!dir) {                    /* reg -> mem: mask bit i = D(i)/A(i-8) */
+            for (int i = 0; i < 16; i++) {
                 if (!(mask & (1u << i))) continue;
-                if (i < 8) m68k_write32(c, addr, c->d[i]); else m68k_write32(c, addr, c->a[i - 8]);
-                addr += 4;
+                uint32_t v = (i < 8) ? c->d[i] : c->a[i - 8];
+                if (size == 2) m68k_write16(c, addr, (uint16_t)v);
+                else           m68k_write32(c, addr, v);
+                addr += size;
             }
-        } else {
-            for (i = 0; i < 16; i++) {
+        } else {                       /* mem -> reg */
+            for (int i = 0; i < 16; i++) {
                 if (!(mask & (1u << i))) continue;
-                uint32_t v = m68k_read32(c, addr); addr += 4;
+                uint32_t v = (size == 2) ? m68k_read16(c, addr) : m68k_read32(c, addr);
+                addr += size;
+                if (size == 2) v = (uint32_t)(int32_t)(int16_t)v; /* word sign-extends */
                 if (i < 8) c->d[i] = v; else c->a[i - 8] = v;
             }
         }

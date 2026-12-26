@@ -6,7 +6,8 @@ BASEFLAGS := -std=c11 -Wall -Wextra -Wno-unused-parameter -Iinclude
 # Apple Silicon (arm64) optimization: aggressive inlining, LTO, and the
 # apple-m1 CPU baseline (runs on all Apple Silicon; NEON enabled by default).
 ifeq ($(UNAME_M),arm64)
-ARCHFLAGS := -O3 -flto -mcpu=apple-m1 -fno-semantic-interposition
+ARCHFLAGS := -O3 -flto -mcpu=apple-m1
+LDFLAGS_EXTRA := -fno-semantic-interposition
 # On Apple M3/M4 we can tune for the host while keeping the m1 baseline ISA.
 CPU_BRAND := $(shell sysctl -n machdep.cpu.brand_string 2>/dev/null)
 ifneq (,$(findstring M4,$(CPU_BRAND)))
@@ -30,7 +31,7 @@ TESTBIN := $(patsubst tests/%.c,build/%,$(TESTSRC))
 all: build/st-emu
 
 build/st-emu: $(OBJ)
-	$(CC) $(CFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) $(LDFLAGS_EXTRA) -o $@ $^
 
 build/%.o: src/%.c | build
 	$(CC) $(CFLAGS) -c -o $@ $<
