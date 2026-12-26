@@ -1,0 +1,221 @@
+{ st_mfp.pas — Motorola 68901 MFP.  Ported from src/mfp.c. }
+unit st_mfp;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  st_types, st_sys;
+
+const
+  MFP_CYCLES_PER_CPU = 2.4576 / 8.02105;
+
+procedure mfp_reset(m: PMachine);
+procedure mfp_write(m: PMachine; a: LongWord; v: Byte);
+function  mfp_read(m: PMachine; a: LongWord): Byte;
+procedure mfp_tick(m: PMachine);
+procedure mfp_advance(m: PMachine; mfp_cycles: Double);
+procedure mfp_set_gpip(m: PMachine; bit, level: Integer);
+function  mfp_iack(m: PMachine): Integer;
+
+implementation
+
+var
+  mfp_acc: Double;
+  mfp_psc: array[0..3] of Integer;
+
+const
+  prescale_tab: array[0..7] of Integer = (0, 4, 10, 16, 50, 64, 100, 200);
+  timer_source: array[0..3] of Integer = (13, 8, 5, 4);
+
+procedure mfp_reset(m: PMachine);
+var
+  f: ^Mfp;
+begin
+  f := @m^.mfp;
+  FillChar(f^, SizeOf(f^), 0);
+  f^.reg[MFP_VR] := $40;
+  f^.irq_line := 0;
+  f^.gpireg := $FF;
+  m^.cpu.ipl := 0;
+end;
+
+procedure mfp_update_irq(m: PMachine);
+var
+  f: ^Mfp;
+  ipra, iprb, iera, ierb, imra, imrb: Byte;
+  active: Boolean;
+begin
+  f := @m^.mfp;
+  ipra := f^.reg[MFP_IPRA]; iprb := f^.reg[MFP_IPRB];
+  iera := f^.reg[MFP_IERA]; ierb := f^.reg[MFP_IERB];
+  imra := f^.reg[MFP_IMRA]; imrb := f^.reg[MFP_IMRB];
+  active := ((ipra and iera and imra) <> 0) or ((iprb and ierb and imrb) <> 0);
+  if active then f^.irq_line := 6 else f^.irq_line := 0;
+  machine_update_ipl(m);
+end;
+
+procedure mfp_set_pending(m: PMachine; source: Integer; on_: Integer);
+var
+  f: ^Mfp;
+  bit: Integer;
+begin
+  f := @m^.mfp;
+  if source >= 8 then
+  begin
+    bit := 7 - (source - 8);
+    if on_ <> 0 then f^.reg[MFP_IPRA] := f^.reg[MFP_IPRA] or Byte(1 shl bit)
+    else             f^.reg[MFP_IPRA] := f^.reg[MFP_IPRA] and (not Byte(1 shl bit));
+  end
+  else
+  begin
+    bit := 7 - source;
+    if on_ <> 0 then f^.reg[MFP_IPRB] := f^.reg[MFP_IPRB] or Byte(1 shl bit)
+    else             f^.reg[MFP_IPRB] := f^.reg[MFP_IPRB] and (not Byte(1 shl bit));
+  end;
+  mfp_update_irq(m);
+end;
+
+function mfp_read(m: PMachine; a: LongWord): Byte;
+var
+  f: ^Mfp;
+  idx: Integer;
+begin
+  f := @m^.mfp;
+  idx := (a - $FF8900) and $3F;
+  case idx of
+    MFP_TADR: Exit(Byte(f^.tcount[0] and $FF));
+    MFP_TBDR: Exit(Byte(f^.tcount[1] and $FF));
+    MFP_TCDR: Exit(Byte(f^.tcount[2] and $FF));
+    MFP_TDDR: Exit(Byte(f^.tcount[3] and $FF));
+  else
+    Result := f^.reg[idx];
+  end;
+end;
+
+procedure mfp_write(m: PMachine; a: LongWord; v: Byte);
+var
+  f: ^Mfp;
+  idx: Integer;
+begin
+  f := @m^.mfp;
+  idx := (a - $FF8900) and $3F;
+  case idx of
+    MFP_TADR: begin f^.tdr[0] := (f^.tdr[0] and $FF00) or v; f^.tcount[0] := f^.tdr[0]; Exit; end;
+    $22:      begin f^.tdr[0] := (f^.tdr[0] and $FF) or Word(v shl 8); Exit; end;
+    MFP_TBDR: begin f^.tdr[1] := (f^.tdr[1] and $FF00) or v; f^.tcount[1] := f^.tdr[1]; Exit; end;
+    $24:      begin f^.tdr[1] := (f^.tdr[1] and $FF) or Word(v shl 8); Exit; end;
+    MFP_TCDR: begin f^.tdr[2] := (f^.tdr[2] and $FF00) or v; f^.tcount[2] := f^.tdr[2]; Exit; end;
+    $26:      begin f^.tdr[2] := (f^.tdr[2] and $FF) or Word(v shl 8); Exit; end;
+    MFP_TDDR: begin f^.tdr[3] := (f^.tdr[3] and $FF00) or v; f^.tcount[3] := f^.tdr[3]; Exit; end;
+    $28:      begin f^.tdr[3] := (f^.tdr[3] and $FF) or Word(v shl 8); Exit; end;
+    MFP_ISRA: begin f^.reg[MFP_ISRA] := f^.reg[MFP_ISRA] and (not v); Exit; end;
+    MFP_ISRB: begin f^.reg[MFP_ISRB] := f^.reg[MFP_ISRB] and (not v); mfp_update_irq(m); Exit; end;
+  else
+    f^.reg[idx] := v;
+    mfp_update_irq(m);
+    Exit;
+  end;
+end;
+
+procedure mfp_set_gpip(m: PMachine; bit, level: Integer);
+var
+  f: ^Mfp;
+  source, aer_bit: Integer;
+  asserted: Boolean;
+begin
+  f := @m^.mfp;
+  if bit = 3 then source := 3
+  else if bit = 4 then source := 6
+  else if bit = 5 then source := 7
+  else source := bit;
+  aer_bit := (f^.reg[MFP_AER] shr source) and 1;
+  if level <> 0 then f^.gpireg := f^.gpireg and (not Byte(1 shl bit))
+  else                f^.gpireg := f^.gpireg or Byte(1 shl bit);
+  asserted := (level = 0); { active low }
+  if asserted then
+    mfp_set_pending(m, source, 1)
+  else if aer_bit <> 0 then
+    mfp_set_pending(m, source, 0);
+end;
+
+procedure mfp_tick(m: PMachine);
+begin
+  mfp_advance(m, MFP_CYCLES_PER_CPU);
+end;
+
+procedure mfp_advance(m: PMachine; mfp_cycles: Double);
+var
+  f: ^Mfp;
+  t, ps, event_mode, divv: Integer;
+  tcr: Byte;
+begin
+  f := @m^.mfp;
+  mfp_acc := mfp_acc + mfp_cycles;
+  while mfp_acc >= 1.0 do
+  begin
+    mfp_acc := mfp_acc - 1.0;
+    for t := 0 to 3 do
+    begin
+      if t = 0 then tcr := f^.reg[MFP_TACR]
+      else if t = 1 then tcr := f^.reg[MFP_TBCR]
+      else if t = 2 then tcr := f^.reg[MFP_TCDCR] shr 4
+      else tcr := f^.reg[MFP_TCDCR] and $F;
+      ps := tcr and 7;
+      event_mode := (tcr shr 3) and 1;
+      if (ps = 0) or (event_mode <> 0) then
+        Continue;
+      divv := prescale_tab[ps];
+      Inc(mfp_psc[t]);
+      if mfp_psc[t] >= divv then
+      begin
+        mfp_psc[t] := 0;
+        if f^.tcount[t] > 0 then
+          Dec(f^.tcount[t]);
+        if f^.tcount[t] = 0 then
+        begin
+          if f^.tdr[t] <> 0 then f^.tcount[t] := f^.tdr[t] else f^.tcount[t] := 256;
+          mfp_set_pending(m, timer_source[t], 1);
+        end;
+      end;
+    end;
+  end;
+end;
+
+function mfp_iack(m: PMachine): Integer;
+var
+  f: ^Mfp;
+  ipra, iprb, iera, ierb, imra, imrb: Byte;
+  src, bit: Integer;
+  ipr, ier, imr: Byte;
+begin
+  f := @m^.mfp;
+  ipra := f^.reg[MFP_IPRA]; iprb := f^.reg[MFP_IPRB];
+  iera := f^.reg[MFP_IERA]; ierb := f^.reg[MFP_IERB];
+  imra := f^.reg[MFP_IMRA]; imrb := f^.reg[MFP_IMRB];
+  for src := 15 downto 0 do
+  begin
+    if src >= 8 then bit := 7 - (src - 8) else bit := 7 - src;
+    if src >= 8 then begin ipr := ipra; ier := iera; imr := imra; end
+    else             begin ipr := iprb; ier := ierb; imr := imrb; end;
+    if ((ipr and ier and imr) and Byte(1 shl bit)) <> 0 then
+    begin
+      if src >= 8 then
+      begin
+        f^.reg[MFP_ISRA] := f^.reg[MFP_ISRA] or Byte(1 shl bit);
+        f^.reg[MFP_IPRA] := f^.reg[MFP_IPRA] and (not Byte(1 shl bit));
+      end
+      else
+      begin
+        f^.reg[MFP_ISRB] := f^.reg[MFP_ISRB] or Byte(1 shl bit);
+        f^.reg[MFP_IPRB] := f^.reg[MFP_IPRB] and (not Byte(1 shl bit));
+      end;
+      mfp_update_irq(m);
+      Exit((f^.reg[MFP_VR] and $F0) + src);
+    end;
+  end;
+  Result := 24 + 6;
+end;
+
+end.
