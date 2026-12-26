@@ -160,3 +160,26 @@ mirrored in the Pascal port:
 
 All 37 self-test checks pass; test_emulator_vbl/test_link also pass;
 EmuTOS boots further (pc past 0xE091A8 at 3000 frames).
+
+## 11. EmuTOS black-screen investigation — ANDI/ORI/EORI-to-SR fix
+
+Instrumented the bus to log every write/read by range and traced SR writes
+while EmuTOS 1.3 runs. Findings:
+
+- After boot EmuTOS sits in a hardware-free polling loop (trap dispatch at
+  `0xE132E8`/`0xE0917E`, hook pointer `$04A8` = 0): zero I/O-page accesses,
+  SR pinned at `0x2700` (IPL 7), so the VBL (level 4) is pending but never
+  taken. Palette, video-base/res and screen RAM are never written -> the
+  PPM framebuffer stays all black (verified at 200k frames).
+- Root emulator bug found and fixed (C + Pascal): ORI/ANDI/EORI immediate
+  to SR (`$007C/$027C/$0A7C`, word size, size bits 01) was discriminated
+  with `(op & $C0) == $C0` (long), so it fell into the CCR byte path and
+  `ANDI.W #$F8FF,SR` never lowered IPL. Correct 68000 encoding: size bits
+  00 = CCR (`$3C`), 01 = SR (`$7C`). Regression test added to
+  `tests/test_m68k.c` (Test 8).
+- The fix is necessary but not sufficient for the black screen: EmuTOS
+  never executes an IPL-lowering instruction in its stuck loop (only
+  `MOVE.W #$2700,SR` at `0xE006BE`), so it still spins at IPL 7 polling
+  `$04A8` and scanning ROM. Remaining black-screen cause is inside EmuTOS's
+  own polling loop, not in interrupt delivery (STOP wake-up and autovector
+  entry verified working in isolation).

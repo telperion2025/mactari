@@ -151,6 +151,28 @@ int main(void) {
         CHECK(m->cpu.ssp == 0x2000); /* push+pop balanced */
         machine_destroy(m);
     }
+    /* Test 8: ORI/ANDI/EORI immediate to SR (word, ea=$7C) vs CCR (byte, ea=$3C).
+       Regression: the SR form was misdecoded as CCR because the discriminator
+       tested size bits 11 instead of 01, so `ANDI.W #$F8FF,SR` never lowered
+       IPL and EmuTOS could never take the VBL interrupt (black screen). */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x46FC, 0x2700,             /* MOVE.W #$2700,SR (IPL 7, supervisor) */
+            0x027C, 0xF8FF,             /* ANDI.W #$F8FF,SR -> IPL 0 */
+            0x007C, 0x0500,             /* ORI.W  #$0500,SR -> IPL 5 */
+            0x0A7C, 0x0300,             /* EORI.W #$0300,SR -> IPL 6 */
+            0x023C, 0x00FF,             /* ANDI.B #$FF,CCR -> flags untouched, IPL stays */
+            0x40C0,                     /* MOVE.W SR,D0 */
+            0x4E75,
+        };
+        load(m, 0x1000, code, 11);
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 20; i++) m68k_step(&m->cpu);
+        CHECK((m->cpu.d[0] & 0x0700) == 0x0600); /* IPL 6 after EORI */
+        CHECK((m->cpu.d[0] & 0x2000) != 0);      /* supervisor bit preserved */
+        machine_destroy(m);
+    }
     if (failures == 0) printf("test_m68k: ALL PASS\n");
     return failures ? 1 : 0;
 }

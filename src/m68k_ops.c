@@ -147,10 +147,10 @@ static void op_immediate(M68k *c, uint16_t op) {
     int mode = (op >> 3) & 7, reg = op & 7;
 
     /* immediate to CCR (0x003C/0x023C/0x0A3C) or SR (0x007C/0x027C/0x0A7C):
-       ea field 111100 with size bits 00 = CCR (byte), 11 = SR (word, privileged) */
+       ea field 111100; size bits 00 = CCR (byte), 01 = SR (word, privileged) */
     if (mode == 7 && reg == 4 && (sub == 0 || sub == 1 || sub == 5)) {
         uint16_t imm = m68k_fetch16(c);
-        if ((op & 0x00C0) == 0x00C0) {
+        if ((op & 0x00C0) == 0x0040) {
             if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; }
             switch (sub) {
                 case 0: c->sr |= imm; break;

@@ -593,11 +593,11 @@ begin
   size := sz_of(size_code);
   mode := (op shr 3) and 7;
   reg := op and 7;
-  { immediate to CCR (ea=$3C, size bits 00) or SR (size bits 11, privileged) }
+  { immediate to CCR (ea=$3C, size bits 00) or SR (ea=$7C, size bits 01, privileged) }
   if (mode = 7) and (reg = 4) and ((sub = 0) or (sub = 1) or (sub = 5)) then
   begin
     imm := m68k_fetch16(c);
-    if (op and $00C0) = $00C0 then
+    if (op and $00C0) = $0040 then
     begin
       if (c^.sr and SR_S) = 0 then
       begin
