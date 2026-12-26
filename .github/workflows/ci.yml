@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  c-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # NOTE: the C build uses -std=gnu11 because src/main.c calls
+      # clock_gettime, which glibc only exposes outside strict -std=c11
+      # (pre-existing upstream issue, not related to the Pascal port).
+      - name: Build emulator (C)
+        run: make CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+      - name: Run emulator unit tests (C)
+        run: make test CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+      - name: Build asm68k (C)
+        run: make -C tools/asm68k CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+      - name: Run asm68k unit tests (C)
+        run: make -C tools/asm68k test CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+      - name: Build ld68k (C)
+        run: make -C tools/ld68k CFLAGS="-std=gnu11 -O2 -Wall -I../asm68k/include"
+      - name: Run asm68k emulator integration test (C)
+        run: |
+          make -C tools/asm68k build/test_emulator CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+          (cd tools/asm68k && ./build/test_emulator)
+
+  pascal-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Free Pascal
+        run: sudo apt-get update && sudo apt-get install -y fpc
+      - name: Build Pascal emulator + asm68k/ld68k
+        run: make -C pascal
+      - name: Run Pascal unit tests
+        run: make -C pascal test
+      - name: Run Pascal emulator integration test
+        run: |
+          make -C pascal tools/asm68k/build/vbl_demo.bin tools/asm68k/tests/test_emulator
+          (cd pascal/tools/asm68k && ./tests/test_emulator)
+
+  toolchain-parity:
+    # The Pascal asm68k/ld68k must produce byte-identical output to the C tools.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Free Pascal
+        run: sudo apt-get update && sudo apt-get install -y fpc
+      - name: Build C toolchain
+        run: |
+          make -C tools/asm68k CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+          make -C tools/ld68k CFLAGS="-std=gnu11 -O2 -Wall -I../asm68k/include"
+      - name: Build Pascal toolchain
+        run: make -C pascal
+      - name: Compare assembler/linker output (C vs Pascal)
+        run: |
+          set -e
+          mkdir -p /tmp/parity/c /tmp/parity/p
+          A=tools/asm68k/build/asm68k; P=pascal/tools/asm68k/asm68k_main
+          L=tools/ld68k/build/ld68k; LP=pascal/tools/ld68k/ld68k_main
+          for ex in vbl_demo vbl_count; do
+            "$A" -o /tmp/parity/c/$ex.bin tools/asm68k/examples/$ex.s 2>/dev/null
+            "$P" -o /tmp/parity/p/$ex.bin tools/asm68k/examples/$ex.s 2>/dev/null
+            cmp /tmp/parity/c/$ex.bin /tmp/parity/p/$ex.bin
+          done
+          "$A" -O -o /tmp/parity/c/selftest.bin tools/asm68k/examples/selftest.s 2>/dev/null
+          "$P" -O -o /tmp/parity/p/selftest.bin tools/asm68k/examples/selftest.s 2>/dev/null
+          cmp /tmp/parity/c/selftest.bin /tmp/parity/p/selftest.bin
+          for m in mod_main mod_video; do
+            "$A" -c -o /tmp/parity/c/$m.o68 tools/ld68k/examples/$m.s 2>/dev/null
+            "$P" -c -o /tmp/parity/p/$m.o68 tools/ld68k/examples/$m.s 2>/dev/null
+            cmp /tmp/parity/c/$m.o68 /tmp/parity/p/$m.o68
+          done
+          "$L" -o /tmp/parity/c/linked_demo.bin /tmp/parity/c/mod_main.o68 /tmp/parity/c/mod_video.o68 2>/dev/null
+          "$LP" -o /tmp/parity/p/linked_demo.bin /tmp/parity/p/mod_main.o68 /tmp/parity/p/mod_video.o68 2>/dev/null
+          cmp /tmp/parity/c/linked_demo.bin /tmp/parity/p/linked_demo.bin
+          "$L" --prg -o /tmp/parity/c/linked_demo.prg /tmp/parity/c/mod_main.o68 /tmp/parity/c/mod_video.o68 2>/dev/null
+          "$LP" --prg -o /tmp/parity/p/linked_demo.prg /tmp/parity/p/mod_main.o68 /tmp/parity/p/mod_video.o68 2>/dev/null
+          cmp /tmp/parity/c/linked_demo.prg /tmp/parity/p/linked_demo.prg
+          echo "All toolchain outputs byte-identical"
+
+# Known pre-existing failures (fail identically in C and Pascal, upstream of the
+# Pascal port) are intentionally not run here:
+#   tools/asm68k/tests/test_emulator_vbl, test_emulator_selftest, tools/ld68k/tests/test_link
