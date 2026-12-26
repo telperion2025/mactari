@@ -54,7 +54,7 @@ begin
   machine_run(m, 100000);
 
   checks := bus_read32(m, $3000);
-  errs := bus_read32(m, $3002);
+  errs := bus_read32(m, $3004);
   WriteLn('checks=' + IntToStr(checks) + ' errors=' + IntToStr(errs) +
     ' pc=' + IntToHex(m^.cpu.pc, 6));
   Check(checks = NUM_CHECKS, 'checks=37');

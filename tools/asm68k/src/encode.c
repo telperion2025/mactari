@@ -881,8 +881,8 @@ static int enc_bitop(Asm *a, int kind, const char *name, char **ops, int nops) {
         if (a->emit && !bit.undefined && (bit.value < 0 || bit.value > 31))
             asm_error(a, "%s: bit number out of range (%lld)", name, (long long)bit.value);
         out16(a, (uint16_t)(0x0800 | (kind << 6) | (ea.mode << 3) | ea.reg));
+        emit_imm(a, &bit, 2);   /* static bit ops: bit-number word comes first */
         ea_emit(a, &ea, 1);
-        emit_imm(a, &bit, 2);
         return 0;
     }
     /* dynamic form: bit number in Dn */
@@ -941,7 +941,7 @@ static int enc_cmpm(Asm *a, const char *suf, char **ops, int nops) {
         asm_error(a, "cmpm: both operands must be (An)+");
         return -1;
     }
-    out16(a, (uint16_t)(0xB008 | (y.reg << 9) | (size_bits(size) << 6) | x.reg));
+    out16(a, (uint16_t)(0xB108 | (y.reg << 9) | (size_bits(size) << 6) | x.reg));
     return 0;
 }
 
@@ -990,7 +990,7 @@ static int enc_exg(Asm *a, char **ops, int nops) {
     if (x.mode == 0 && y.mode == 0) kind = 0x08;      /* Dx,Dy */
     else if (x.mode == 1 && y.mode == 1) kind = 0x09; /* Ax,Ay */
     else kind = 0x11;                                 /* Dx,Ay or Ax,Dx */
-    out16(a, (uint16_t)(0xC100 | (y.reg << 9) | kind | x.reg));
+    out16(a, (uint16_t)(0xC100 | (x.reg << 9) | (kind << 3) | y.reg));
     return 0;
 }
 

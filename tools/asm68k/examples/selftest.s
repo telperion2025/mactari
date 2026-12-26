@@ -7,8 +7,8 @@
 ;
 ; Protocol: each test leaves result in d0, expected value in d1, then
 ; `jsr check`.  check increments the counter at $3000 and, on mismatch,
-; the error counter at $3002.  tests/test_emulator_selftest.c verifies
-; $3000 == 37 and $3002 == 0.
+; the error counter at $3004.  tests/test_emulator_selftest.c verifies
+; $3000 == 37 and $3004 == 0.
 
         org     $0
         dc.l    $8000           ; reset SSP
@@ -60,11 +60,11 @@ start:
         moveq   #0,d2
         move.l  #0,a0
         movem.l (sp)+,d0-d2/a0
+        move.l  d1,d4
         move.l  #$11111111,d1
         jsr     check           ; 7  d0
-        move.l  d1,d3
+        move.l  d4,d0
         move.l  #$22222222,d1
-        move.l  d3,d0
         jsr     check           ; 8  d1
         move.l  d2,d0
         move.l  #$33333333,d1
@@ -89,31 +89,33 @@ start:
         jsr     check           ; 14
         btst    #0,d0           ; bit set -> Z=0
         sne     d0
-        moveq   #-1,d1
+        move.l  #$FF,d1
         jsr     check           ; 15
         moveq   #0,d0
         btst    #5,d0           ; bit clear -> Z=1
         seq     d0
-        moveq   #-1,d1
+        move.l  #$FF,d1
         jsr     check           ; 16
         move.w  #$A5,buf
         bset    #9,buf          ; static form, memory: word bit 9 = high byte bit 1
         clr.l   d0
-        move.b  buf+1,d0
+        move.b  buf,d0
         moveq   #2,d1
         jsr     check           ; 17
 
         ; --- addx/subx with X ---
         andi    #$EF,ccr        ; clear X
         moveq   #-1,d0
-        add.w   #1,d0           ; d0=0, C=1 (X untouched)
-        roxl.w  #1,d0           ; X<-C=1, d0 = 1
-        moveq   #0,d1
-        addx.w  d0,d1           ; 0 + 1 + X(1) = 2
-        moveq   #2,d1
+        moveq   #-1,d1
+        addx.w  d0,d1           ; low word: $FFFF+$FFFF+0 = $FFFE w/ carry, X=1
+        move.l  d1,d0
+        move.l  #$FFFFFFFE,d1
         jsr     check           ; 18
-        subx.l  d0,d1           ; X=0 after addx: 2 - 1 - 0 = 1
-        moveq   #1,d1
+        clr.l   d0
+        move.l  #$0000FFFE,d1
+        subx.w  d1,d0           ; check's addq cleared X: 0 - $FFFE - 0 -> $0002
+        move.l  d0,d0
+        move.l  #$00000002,d1
         jsr     check           ; 19
 
         ; --- mulu / divu ---
@@ -142,7 +144,7 @@ start:
         move.b  #1,(a1)
         cmpm.b  (a0)+,(a1)+     ; equal -> Z=1
         seq     d0
-        moveq   #-1,d1
+        move.l  #$FF,d1
         jsr     check           ; 23
         move.l  a0,d0           ; a0 (not a7) advances by 1 for .b
         lea     buf+1,a1
@@ -155,12 +157,13 @@ start:
         move.b  #$09,d0
         move.b  #$01,d1
         abcd    d0,d1           ; $09+$01 = $10
-        clr.l   d1
+        move.l  d1,d0
         move.b  #$10,d1
         jsr     check           ; 25
         clr.l   d0
         move.b  #$01,d0
         sbcd    d0,d1           ; $10-$01 = $0F
+        move.l  d1,d0
         move.b  #$0F,d1
         jsr     check           ; 26
 
@@ -170,6 +173,7 @@ start:
         exg     d0,d1
         moveq   #2,d1
         jsr     check           ; 27 d0==2
+        moveq   #1,d1           ; restore d1 before second exg
         exg     d0,d1
         moveq   #1,d1
         jsr     check           ; 28 d0==1
@@ -200,8 +204,9 @@ start:
         addq.l  #4,sp
         clr.l   d0
         move.b  #$80,d0
-        tas     d0              ; $80 -> $FF, N set
-        move.b  #$FF,d1
+        tas     d0              ; bit7 already set -> $80, N set
+        clr.l   d1
+        move.b  #$80,d1
         jsr     check           ; 33
 
         ; --- ori/eori to ccr ---
@@ -211,6 +216,8 @@ start:
         and.w   #$1F,d0
         moveq   #5,d1
         jsr     check           ; 34
+        andi    #$E0,ccr        ; check's cmp.l set Z; reset ccr first
+        ori     #5,ccr
         eori    #1,ccr
         move.w  sr,d0
         and.w   #$1F,d0
@@ -225,7 +232,7 @@ start:
         jsr     check           ; 36
         clr.l   d0
         move.b  8(a0),d0        ; dcb.b 8,$AA region
-        moveq   #$AA,d1
+        move.l  #$AA,d1
         jsr     check           ; 37
 
 done:
@@ -236,7 +243,7 @@ check:
         addq.l  #1,$3000
         cmp.l   d0,d1
         beq.s   .ok
-        addq.l  #1,$3002
+        addq.l  #1,$3004
 .ok:
         rts
 

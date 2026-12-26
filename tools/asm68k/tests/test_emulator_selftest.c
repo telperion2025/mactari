@@ -36,7 +36,7 @@ int main(void) {
     machine_run(m, 100000);
 
     uint32_t checks = bus_read32(m, 0x3000);
-    uint32_t errors = bus_read32(m, 0x3002);
+    uint32_t errors = bus_read32(m, 0x3004);
     printf("checks=%u errors=%u pc=%06X\n", checks, errors, m->cpu.pc);
     CHECK(checks == NUM_CHECKS);
     CHECK(errors == 0);

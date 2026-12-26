@@ -139,3 +139,24 @@ Result: `test_emulator_vbl` and `test_link` now PASS (were failing upstream),
 EmuTOS boots through init into its delay loops (pc past `0xE0B2DE`), all unit
 tests pass, C/Pascal toolchain output still byte-identical.
 `test_emulator_selftest` still reports errors (pre-existing, unchanged).
+
+## 10. test_emulator_selftest passes (37/37, 0 errors)
+
+Fixed remaining 68000 core + asm68k bugs found by the self-test, all
+mirrored in the Pascal port:
+
+- CLR never wrote its result (ea_unary skipped the write for kind=CLR).
+- CMPM decode condition was self-contradictory (mode==1 && mode==3);
+  CMPM mode field is 001.
+- EXG decode mask matched the MULU region instead of EXG (bit8=1).
+- Static/dynamic bit ops on memory must use bit number mod 8 (byte operand).
+- asm68k: CMPM opcode missing bit 8; EXG register fields swapped; static
+  bit ops emitted the EA extension before the bit-number word (HW order is
+  bit word first).
+- selftest.s test bugs: error counter overlapped the checks counter
+  ($3002 -> $3004); several checks clobbered the register under test or
+  assumed wrong 68000 semantics (Scc sets a byte, MOVEQ sign-extends,
+  word ops preserve the upper word, TAS sets only bit 7).
+
+All 37 self-test checks pass; test_emulator_vbl/test_link also pass;
+EmuTOS boots further (pc past 0xE091A8 at 3000 frames).

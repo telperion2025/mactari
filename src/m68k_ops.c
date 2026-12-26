@@ -113,6 +113,7 @@ static void op_immediate(M68k *c, uint16_t op) {
         uint16_t iw = m68k_fetch16(c);
         int bit = iw & 31;
         int esz = (mode == 0) ? 4 : 1; /* register direct -> long, else byte */
+        if (mode != 0) bit &= 7; /* memory bit ops are byte-sized: bit number mod 8 */
         Ea e = EA(mode, reg, esz);
         uint32_t v = m68k_ea_read(c, &e, esz);
         int b = (int)((v >> bit) & 1);
@@ -129,6 +130,7 @@ static void op_immediate(M68k *c, uint16_t op) {
         int mode = (op >> 3) & 7, reg = op & 7;
         int bit = (int)(c->d[dn] & 31);
         int esz = (mode == 0) ? 4 : 1;
+        if (mode != 0) bit &= 7;
         Ea e = EA(mode, reg, esz);
         uint32_t v = m68k_ea_read(c, &e, esz);
         int b = (int)((v >> bit) & 1);
@@ -317,7 +319,7 @@ static void op_eor_cmp_chk(M68k *c, uint16_t op) {
         (void)do_sub(c, v, c->a[reg], 4, 0);
         return;
     }
-    if (((op >> 3) & 7) == 1 && mode == 3) { /* CMPM (Ay)+,(Ax)+ */
+    if ((op & 0x0100) && mode == 1) { /* CMPM (Ay)+,(Ax)+: mode field is 001 */
         int size = sz((op >> 6) & 3);
         uint32_t s = (size==1)?m68k_read8(c, c->a[sreg]):(size==2)?m68k_read16(c, c->a[sreg]):m68k_read32(c, c->a[sreg]);
         c->a[sreg] += (sreg==7)?(size==1?2:size):size;
@@ -348,7 +350,7 @@ static void op_eor_cmp_chk(M68k *c, uint16_t op) {
 static void op_and_mul_eor(M68k *c, uint16_t op) {
     int reg = (op >> 9) & 7;
     int mode = (op >> 3) & 7, sreg = op & 7;
-    if ((op & 0x01C0) == 0x01C0) { /* EXG */
+    if ((op & 0xFF00) == 0xC100 && (op & 0x0100) && ((op & 0x00C0) != 0x00C0)) { /* EXG (bit8=1, not MUL) */
         int kind = (op >> 3) & 0x1F;
         if (kind == 0x08) { uint32_t t = c->d[reg]; c->d[reg] = c->d[sreg]; c->d[sreg] = t; }
         else if (kind == 0x09) { uint32_t t = c->a[reg]; c->a[reg] = c->a[sreg]; c->a[sreg] = t; }
@@ -564,7 +566,7 @@ static void ea_unary(M68k *c, uint16_t op, int kind) {
         case 3: r = do_logic(c, (~old) & smask(size), size); break; /* NOT */
         default: r = old;
     }
-    if (kind != 1) m68k_ea_write(c, &e, r, size);
+    m68k_ea_write(c, &e, r, size);
 }
 
 static void op_misc(M68k *c, uint16_t op) {
