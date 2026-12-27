@@ -125,6 +125,7 @@ function io_read8(m: PMachine; a: LongWord): Byte;
 begin
   if (a >= $FF8800) and (a < $FF8803) then Exit(psg_read(m, a));
   if (a >= $FF8900) and (a < $FF8940) then Exit(mfp_read(m, a));
+  if (a >= $FFFA00) and (a < $FFFA60) then Exit(mfp_read(m, a));
   if (a >= $FFFC00) and (a < $FFFC08) then Exit(ikbd_read(m, a));
   if (a >= $FF8600) and (a < $FF8610) then Exit(Byte(fdc_read(m, a)));
   if (a >= $FF8A00) and (a < $FF8A40) then Exit(Byte(blitter_read(m, a)));
@@ -135,6 +136,7 @@ end;
 function io_read16(m: PMachine; a: LongWord): Word;
 begin
   if (a >= $FF8800) and (a < $FF8802) then Exit(psg_read(m, a));
+  if (a >= $FFFA00) and (a < $FFFA60) then Exit(mfp_read(m, a));
   if a >= $FF8900 then Exit(mfp_read(m, a));
   if (a >= $FFFC00) and (a < $FFFC08) then Exit(ikbd_read(m, a));
   if (a >= $FF8600) and (a < $FF8610) then Exit(fdc_read(m, a));
@@ -147,6 +149,7 @@ procedure io_write8(m: PMachine; a: LongWord; v: Byte);
 begin
   if (a >= $FF8800) and (a < $FF8803) then begin psg_write(m, a, v); Exit; end;
   if (a >= $FF8900) and (a < $FF8940) then begin mfp_write(m, a, v); Exit; end;
+  if (a >= $FFFA00) and (a < $FFFA60) then begin mfp_write(m, a, v); Exit; end;
   if (a >= $FFFC00) and (a < $FFFC08) then begin ikbd_write(m, a, v); Exit; end;
   if (a >= $FF8600) and (a < $FF8610) then begin fdc_write(m, a, Word(v)); Exit; end;
   if (a >= $FF8A00) and (a < $FF8A40) then begin blitter_write(m, a, Word(v)); Exit; end;
@@ -157,6 +160,7 @@ procedure io_write16(m: PMachine; a: LongWord; v: Word);
 begin
   if (a >= $FF8800) and (a < $FF8802) then begin psg_write(m, a, Byte(v)); Exit; end;
   if (a >= $FF8900) and (a < $FF8940) then begin mfp_write(m, a, Byte(v)); Exit; end;
+  if (a >= $FFFA00) and (a < $FFFA60) then begin mfp_write(m, a, Byte(v)); Exit; end;
   if (a >= $FFFC00) and (a < $FFFC08) then begin ikbd_write(m, a, Byte(v)); Exit; end;
   if (a >= $FF8600) and (a < $FF8610) then begin fdc_write(m, a, v); Exit; end;
   if (a >= $FF8A00) and (a < $FF8A40) then begin blitter_write(m, a, v); Exit; end;

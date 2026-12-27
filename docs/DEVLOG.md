@@ -210,3 +210,63 @@ $E00BF4), and video is never initialized (no palette/res writes), so the
 PPM stays all black. That residual is an emulation-completeness gap
 (no host keyboard input / timer-driven boot progress in headless runs),
 not a CPU core bug.
+
+## 13. MFP real 68901 register map + 0xFFFA00 alias; Timer C 200 Hz verified
+
+EmuTOS 1.3 was stalling at the `hz_200` wait (`$E0A030` polls `$4BA`) because
+the MFP was never programmed: the ROM accesses the MFP at the **real** base
+`0xFFFA00` (e.g. `lea $fa1d.w,a0`), but the emulator only mapped
+`0xFF8900-0xFF893F`, so every MFP write was dropped.
+
+Fixes (C + Pascal mirrored):
+
+- `include/mfp.h`, `pascal/src/st_types.pas`: register indices corrected to the
+  real 68901 offsets (`IERA=$07, IERB=$09, IPRA=$0B, IPRB=$0D, ISRA=$0F,
+  ISRB=$11, IMRA=$13, IMRB=$15, VR=$17, TACR=$19, TBCR=$1B, TCDCR=$1D,
+  TADR=$1F, TBDR=$21, TCDR=$23, TDDR=$25`, GPIP=$01).
+- `src/io.c`, `pascal/src/st_sys.pas`: alias `0xFFFA00-0xFFFA5F` to the MFP
+  (mfp now indexes `addr & $3F`, so both bases work).
+- `src/mfp.c`, `pascal/src/st_mfp.pas`: pending/in-service bit = channel number
+  (`IPRx bit ch`, vector = `(VR & $F0) + ch`); GPIPn -> channel 8+n;
+  `mfp_set_gpip` asserted level no longer inverted; timer channels
+  A=7,B=6,C=5,D=4; TCDCR packs C (high) / D (low) nibbles.
+- `src/machine.c` / `pascal/src/st_machine.pas`: CPU iack at level 6 wired to
+  `mfp_iack` (vector 0x45 for Timer C), autovector otherwise.
+
+Result: Timer C fires at 200 Hz (`test_mfp` counts 19 interrupts in 0.1 s),
+`$4BA` advances (~120000 at 30000 frames), the VBL handler runs, and EmuTOS
+boots past the `hz_200` wait into the AES idle loop.
+
+## 14. ACIA status register / IRQ bit / GPIP4 release fixes; `--key` injection
+
+Key injection hung the boot because:
+
+- `ikbd_read(0xFFFC00)` returned the **control** register instead of the
+  **status** register, so the ROM's `bpl` (IRQ bit 7) / RDRF poll never saw a
+  received byte. Fixed in `src/ikbd.c` + `pascal/src/st_ikbd.pas`
+  (`return k->status`).
+- The 6850 IRQ status bit (bit 7) was never set on rx; now set together with
+  RDRF when rx interrupts are enabled, cleared (with RDRF) when the buffer
+  drains.
+- ACIA reset (ctrl write with reset bits) cleared the rx buffer without
+  releasing the MFP GPIP4 line, so the level-6 ISR spun forever waiting for the
+  line to go high. `ikbd_reset` now releases GPIP4.
+
+`st-emu` gained `--key FRAME:SCAN` (hex scancode, press at FRAME, release at
+FRAME+3). Regression test `tests/test_ikbd.c` covers status read, IRQ bit,
+GPIP4 assert/release and iack vector 0x4C.
+
+All suites pass: `make test` (C), `make -C pascal integration-pass`,
+`test_emulator`/`test_emulator_vbl`/`test_emulator_selftest` (37/37), and
+C-vs-Pascal asm68k output parity (vbl_demo, vbl_count, selftest byte-identical).
+
+## 15. Remaining blocker: boot reboots every 137 frames (video/reset path)
+
+With Timer C + keyboard working, EmuTOS still does not reach the desktop: it
+warm-resets every 137 frames via `jmp ($46E)` at `$E0AB8A` inside a video /
+monitor-detect function that reads `$FA01` (GPIP) and `$FF8260` (resolution),
+and separately hits `Panic: Exception number 33` (TRAP #1 / GEMDOS at `$84`,
+which this ROM build never hooks during the boot-device phase) from the floppy
+path at `$E014AC`. Screen RAM stays zeroed, so the PPM is a flat palette-0
+field. Next step: make the monitor/GPIP detect read match real color hardware
+(or stub the video-mode reset) and trace why `$84` is never installed.

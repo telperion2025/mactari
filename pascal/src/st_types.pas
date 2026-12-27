@@ -22,27 +22,27 @@ const
   SR_S   = $2000;
   SR_T   = $8000;
 
-  { MFP register indices (byte offset from 0xFF8900) }
-  MFP_GPIPDDR = $01;
+  { MFP register indices: real 68901 byte offsets from base (0xFFFA00 or alias 0xFF8900) }
+  MFP_GPIP    = $01;
   MFP_AER     = $03;
   MFP_DDR     = $05;
-  MFP_IERA    = $09;
-  MFP_IERB    = $0B;
-  MFP_IPRA    = $0D;
-  MFP_IPRB    = $0F;
-  MFP_ISRA    = $11;
-  MFP_ISRB    = $13;
-  MFP_IMRA    = $15;
-  MFP_IMRB    = $17;
-  MFP_VR      = $19;
-  MFP_TACR    = $1B;
-  MFP_TBCR    = $1D;
-  MFP_TCDCR   = $1F;
-  MFP_TADR    = $21;
-  MFP_TBDR    = $23;
-  MFP_TCDR    = $25;
-  MFP_TDDR    = $27;
-  MFP_SCR     = $29;
+  MFP_IERA    = $07;
+  MFP_IERB    = $09;
+  MFP_IPRA    = $0B;
+  MFP_IPRB    = $0D;
+  MFP_ISRA    = $0F;
+  MFP_ISRB    = $11;
+  MFP_IMRA    = $13;
+  MFP_IMRB    = $15;
+  MFP_VR      = $17;
+  MFP_TACR    = $19;
+  MFP_TBCR    = $1B;
+  MFP_TCDCR   = $1D;
+  MFP_TADR    = $1F;
+  MFP_TBDR    = $21;
+  MFP_TCDR    = $23;
+  MFP_TDDR    = $25;
+  MFP_SCR     = $27;
   MFP_UCR     = $2B;
   MFP_RSR     = $2D;
   MFP_TSR     = $2F;

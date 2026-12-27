@@ -9,6 +9,7 @@ static void usage(const char *p) {
         "usage: %s [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]\n"
         "          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]\n"
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
+        "          [--key FRAME:SCAN] inject key press at FRAME (scan hex), release +3\n"
         "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n", p);
 }
 
@@ -27,6 +28,7 @@ int main(int argc, char **argv) {
     const char *fl0 = NULL, *fl1 = NULL, *hd = NULL;
     uint32_t load_addr = 0;
     long frames = 5, cycles = 0, bench = 0;
+    long key_frame = -1; long key_scan = 0;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--pal")) pal = 1;
@@ -43,6 +45,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
         else if (!strcmp(argv[i], "--audio") && i + 1 < argc) audio = argv[++i];
         else if (!strcmp(argv[i], "--trace")) { }
+        else if (!strcmp(argv[i], "--key") && i + 1 < argc) {
+            const char *v = argv[++i];
+            char *colon = strchr(v, ':');
+            if (colon) { key_frame = atol(v); key_scan = strtol(colon + 1, NULL, 0); }
+        }
         else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atol(argv[++i]);
         else { usage(argv[0]); return 1; }
     }
@@ -106,7 +113,11 @@ int main(int argc, char **argv) {
     }
 
     if (cycles > 0) machine_run(m, (uint64_t)cycles);
-    else for (long i = 0; i < frames; i++) machine_run_frame(m);
+    else for (long i = 0; i < frames; i++) {
+        if (i == key_frame) ikbd_key(m, (uint8_t)key_scan, 1);
+        if (i == key_frame + 3) ikbd_key(m, (uint8_t)key_scan, 0);
+        machine_run_frame(m);
+    }
 
     fprintf(stderr, "ran %llu cycles, %d frames, pc=%06X\n",
             (unsigned long long)m->cycles, frame_count, m->cpu.pc);

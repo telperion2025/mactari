@@ -894,7 +894,9 @@ begin
   reg := (op shr 9) and 7;
   mode := (op shr 3) and 7;
   sreg := op and 7;
-  if ((op and $FF00) = $C100) and ((op and $0100) <> 0) and ((op and $00C0) <> $00C0) then
+  { EXG: 0xC1xx with bit8=1 and register-direct EA only (mode 0/1);
+    otherwise 0xC1xx with memory EA is AND.L reg->mem, not EXG }
+  if ((op and $FF00) = $C100) and ((op and $0100) <> 0) and (mode <= 1) then
   begin
     kind := (op shr 3) and $1F;
     case kind of
@@ -1397,9 +1399,11 @@ begin
     c^.sr := m68k_ea_read(c, @e, 2);
     Exit;
   end;
+  { $42C0 = MOVE.W from CCR (valid on 68000) }
   if (op and $FFC0) = $42C0 then
   begin
-    m68k_raise_exception(c, 4);
+    e := m68k_decode_ea_pub(c, mode, reg, 2);
+    m68k_ea_write(c, @e, c^.sr and $FF, 2);
     Exit;
   end;
   { NBCD }

@@ -350,7 +350,9 @@ static void op_eor_cmp_chk(M68k *c, uint16_t op) {
 static void op_and_mul_eor(M68k *c, uint16_t op) {
     int reg = (op >> 9) & 7;
     int mode = (op >> 3) & 7, sreg = op & 7;
-    if ((op & 0xFF00) == 0xC100 && (op & 0x0100) && ((op & 0x00C0) != 0x00C0)) { /* EXG (bit8=1, not MUL) */
+    /* EXG: 0xC1xx with bit8=1 and register-direct EA only (mode 0/1);
+       otherwise 0xC1xx with memory EA is AND.L reg->mem, not EXG */
+    if ((op & 0xFF00) == 0xC100 && (op & 0x0100) && mode <= 1) { /* EXG */
         int kind = (op >> 3) & 0x1F;
         if (kind == 0x08) { uint32_t t = c->d[reg]; c->d[reg] = c->d[sreg]; c->d[sreg] = t; }
         else if (kind == 0x09) { uint32_t t = c->a[reg]; c->a[reg] = c->a[sreg]; c->a[sreg] = t; }
@@ -669,9 +671,10 @@ static void op_misc(M68k *c, uint16_t op) {
             return;
         }
     }
-    /* MOVE from SR / to CCR / to SR (standard 68000 encodings:
-       $40C0 from SR, $44C0 to CCR, $46C0 to SR; $42C0 is illegal on 68000) */
+    /* MOVE from SR / from CCR / to CCR / to SR (standard 68000 encodings:
+       $40C0 from SR, $42C0 from CCR, $44C0 to CCR, $46C0 to SR) */
     if ((op & 0xFFC0) == 0x40C0) { Ea e = EA(mode, reg, 2); m68k_ea_write(c, &e, c->sr, 2); return; }
+    if ((op & 0xFFC0) == 0x42C0) { Ea e = EA(mode, reg, 2); m68k_ea_write(c, &e, c->sr & 0xFF, 2); return; } /* CCR = low byte of SR */
     if ((op & 0xFFC0) == 0x44C0) {
         if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; }
         Ea e = EA(mode, reg, 2); uint16_t v = m68k_ea_read(c, &e, 2);
@@ -681,7 +684,7 @@ static void op_misc(M68k *c, uint16_t op) {
         if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; }
         Ea e = EA(mode, reg, 2); c->sr = m68k_ea_read(c, &e, 2); return;
     }
-    if ((op & 0xFFC0) == 0x42C0) { m68k_raise_exception(c, 4); return; } /* not on 68000 */
+
     /* NBCD / SWAP / PEA / EXT / MOVEM */
     if ((op & 0xFFC0) == 0x4800) { /* NBCD */
         Ea e = EA(mode, reg, 1);
