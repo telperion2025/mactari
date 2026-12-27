@@ -71,13 +71,13 @@ begin
   for i := 1 to 3 do machine_run_frame(m);
   Check(frames = 3, 'frames=3');
 
-  Check(bus_read32(m, $10000) = $11111111, 'row0');
-  Check(bus_read32(m, $10000 + 24 * 160) = $11111111, 'row24');
+  Check(bus_read32(m, $10000) = $FFFFFFFF, 'row0');
+  Check(bus_read32(m, $10000 + 24 * 160) = $FFFFFFFF, 'row24');
   Check(bus_read32(m, $10000 + 25 * 160) = 0, 'row25');
 
   Check(m^.shifter.base = $10000, 'vbase');
   Check(m^.shifter.palette[0] = $000F, 'pal0');
-  Check(m^.shifter.palette[1] = $0F00, 'pal1');
+  Check(m^.shifter.palette[15] = $0F00, 'pal15');
 
   check_pixel(m, 10, 100, 255, 0, 0, 'filled row 10');
   check_pixel(m, 24, 100, 255, 0, 0, 'filled row 24');

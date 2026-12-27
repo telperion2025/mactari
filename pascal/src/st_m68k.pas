@@ -1384,6 +1384,13 @@ begin
     m68k_ea_write(c, @e, c^.sr, 2);
     Exit;
   end;
+  { $42C0 (MOVE from CCR) is 68010+ only: illegal on a real 68000.
+    EmuTOS's CPU detect relies on this trap ($59E longframe). }
+  if (op and $FFC0) = $42C0 then
+  begin
+    m68k_raise_exception(c, 4);
+    Exit;
+  end;
   if (op and $FFC0) = $44C0 then
   begin
     if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
@@ -1397,13 +1404,6 @@ begin
     if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
     e := m68k_decode_ea_pub(c, mode, reg, 2);
     c^.sr := m68k_ea_read(c, @e, 2);
-    Exit;
-  end;
-  { $42C0 = MOVE.W from CCR (valid on 68000) }
-  if (op and $FFC0) = $42C0 then
-  begin
-    e := m68k_decode_ea_pub(c, mode, reg, 2);
-    m68k_ea_write(c, @e, c^.sr and $FF, 2);
     Exit;
   end;
   { NBCD }
@@ -1460,36 +1460,53 @@ begin
     if mode <> 0 then
     begin
       { MOVEM }
+      { mask word (same both directions): bit 0 = D0 .. bit 7 = D7, bit 8 = A0 ..
+        bit 15 = A7. Non-predecrement: D0 (bit 0) at lowest address upward.
+        Predecrement: address order reversed (A7 at highest, D0 at lowest). }
       dir := (op shr 10) and 1;
       if (op and $40) <> 0 then size := 4 else size := 2;
       mask := m68k_fetch16(c);
-      if (dir = 0) and (mode = 4) then
+      if mode = 4 then
       begin
-        for i := 0 to 15 do
+        { predecrement reverses the mask: bit 15 = D0 .. bit 0 = A7, with
+          A7 (bit 0) at the highest address and D0 (bit 15) at the lowest }
+        for b := 0 to 15 do
         begin
-          if (mask and Word(1 shl i)) = 0 then Continue;
+          if (mask and Word(1 shl b)) = 0 then Continue;
           Dec(c^.a[reg], LongWord(size));
-          j := 15 - i;
-          if j < 8 then v32 := c^.d[j] else v32 := c^.a[j - 8];
-          if size = 2 then m68k_write16(c, c^.a[reg], Word(v32))
-          else m68k_write32(c, c^.a[reg], v32);
+          j := 15 - b;
+          if dir = 0 then
+          begin
+            if j < 8 then v32 := c^.d[j] else v32 := c^.a[j - 8];
+            if size = 2 then m68k_write16(c, c^.a[reg], Word(v32))
+            else m68k_write32(c, c^.a[reg], v32);
+          end
+          else
+          begin
+            if size = 2 then
+            begin
+              v32 := m68k_read16(c, c^.a[reg]);
+              v32 := LongWord(Int32(SmallInt(v32 and $FFFF)));
+            end
+            else
+              v32 := m68k_read32(c, c^.a[reg]);
+            if j < 8 then c^.d[j] := v32 else c^.a[j - 8] := v32;
+          end;
         end;
         Exit;
       end;
       addr := c^.a[reg];
-      if (mode <> 3) and (mode <> 4) then
+      if mode <> 3 then
       begin
         e := m68k_decode_ea_pub(c, mode, reg, size);
         addr := e.addr;
       end;
-      { mask bit 15 = D0 .. bit 8 = D7, bit 7 = A0 .. bit 0 = A7: register r = 15 - b }
       if dir = 0 then
       begin
-        for b := 15 downto 0 do
+        for b := 0 to 15 do
         begin
           if (mask and Word(1 shl b)) = 0 then Continue;
-          j := 15 - b;
-          if j < 8 then v32 := c^.d[j] else v32 := c^.a[j - 8];
+          if b < 8 then v32 := c^.d[b] else v32 := c^.a[b - 8];
           if size = 2 then m68k_write16(c, addr, Word(v32))
           else m68k_write32(c, addr, v32);
           Inc(addr, LongWord(size));
@@ -1498,8 +1515,6 @@ begin
       end
       else
       begin
-        { mem -> reg: mask bit 0 = D0 .. bit 15 = A7 (opposite of reg->mem);
-          D0 (bit 0) from the lowest address }
         for b := 0 to 15 do
         begin
           if (mask and Word(1 shl b)) = 0 then Continue;

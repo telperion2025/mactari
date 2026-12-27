@@ -671,10 +671,16 @@ static void op_misc(M68k *c, uint16_t op) {
             return;
         }
     }
-    /* MOVE from SR / from CCR / to CCR / to SR (standard 68000 encodings:
-       $40C0 from SR, $42C0 from CCR, $44C0 to CCR, $46C0 to SR) */
+    /* MOVE from SR / to CCR / to SR (68000 encodings: $40C0 from SR,
+       $44C0 to CCR, $46C0 to SR).  $42C0 (MOVE from CCR) is 68010+ only:
+       on a real 68000 it raises illegal, and EmuTOS emulates it via its
+       illegal-instruction handler — keeping it a trap is required for
+       EmuTOS's CPU-type detection ($59E longframe). */
     if ((op & 0xFFC0) == 0x40C0) { Ea e = EA(mode, reg, 2); m68k_ea_write(c, &e, c->sr, 2); return; }
-    if ((op & 0xFFC0) == 0x42C0) { Ea e = EA(mode, reg, 2); m68k_ea_write(c, &e, c->sr & 0xFF, 2); return; } /* CCR = low byte of SR */
+    /* $42C0 (MOVE from CCR) is 68010+ only: on a real 68000 it is illegal.
+       EmuTOS's CPU detect relies on this trap ($59E longframe), and it
+       emulates the instruction via its illegal-instruction handler. */
+    if ((op & 0xFFC0) == 0x42C0) { m68k_raise_exception(c, 4); return; }
     if ((op & 0xFFC0) == 0x44C0) {
         if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; }
         Ea e = EA(mode, reg, 2); uint16_t v = m68k_ea_read(c, &e, 2);
@@ -727,40 +733,49 @@ static void op_misc(M68k *c, uint16_t op) {
     if ((op & 0x4B80) == 0x4880 && mode != 0) {
         /* MOVEM: 0100 1 dr 1 ss mmm rrr — bit 7 always 1, size = bit 6 (0=.w, 1=.l).
            (mode 0 with these opcodes is EXT, handled above).
-           Mask word (68000): bit 15 = D0 .. bit 8 = D7, bit 7 = A0 .. bit 0 = A7. */
+           Mask word (68000): non-predecrement modes use bit 0 = D0 .. bit 7 = D7,
+           bit 8 = A0 .. bit 15 = A7, with D0 (bit 0) at the lowest address upward.
+           Predecrement reverses the mask (bit 15 = D0) and the address order
+           (A7 at the highest address, D0 at the lowest). */
         int dir = (op >> 10) & 1;      /* 1 = mem->reg */
         int size = (op & 0x40) ? 4 : 2;
         uint16_t mask = m68k_fetch16(c);
-        if (!dir && mode == 4) {
-            /* predecrement: A7 (bit 0) at the highest address, D0 (bit 15) at the lowest */
+        if (mode == 4) {
+            /* predecrement reverses the mask: bit 15 = D0 .. bit 0 = A7, with
+               A7 (bit 0) at the highest address and D0 (bit 15) at the lowest */
             for (int b = 0; b < 16; b++) {
                 if (!(mask & (1u << b))) continue;
                 c->a[reg] -= size;
                 int r = 15 - b;
-                uint32_t v = (r < 8) ? c->d[r] : c->a[r - 8];
-                if (size == 2) m68k_write16(c, c->a[reg], (uint16_t)v);
-                else           m68k_write32(c, c->a[reg], v);
+                if (!dir) {
+                    uint32_t v = (r < 8) ? c->d[r] : c->a[r - 8];
+                    if (size == 2) m68k_write16(c, c->a[reg], (uint16_t)v);
+                    else           m68k_write32(c, c->a[reg], v);
+                } else {
+                    uint32_t v = (size == 2) ? m68k_read16(c, c->a[reg])
+                                             : m68k_read32(c, c->a[reg]);
+                    if (size == 2) v = (uint32_t)(int32_t)(int16_t)v;
+                    if (r < 8) c->d[r] = v; else c->a[r - 8] = v;
+                }
             }
             return;
         }
         /* NB: do not use EA() here — mode 3 postincrement would advance An
            by one element at decode time; MOVEM advances by the total */
         uint32_t addr = c->a[reg];
-        if (mode != 3 && mode != 4) {
+        if (mode != 3) {
             Ea e = EA(mode, reg, size);
             addr = e.addr;
         }
-        if (!dir) {                    /* reg -> mem: D0 (bit 15) at the lowest address */
-            for (int b = 15; b >= 0; b--) {
+        if (!dir) {                    /* reg -> mem: D0 (bit 0) at the lowest address */
+            for (int b = 0; b < 16; b++) {
                 if (!(mask & (1u << b))) continue;
-                int r = 15 - b;
-                uint32_t v = (r < 8) ? c->d[r] : c->a[r - 8];
+                uint32_t v = (b < 8) ? c->d[b] : c->a[b - 8];
                 if (size == 2) m68k_write16(c, addr, (uint16_t)v);
                 else           m68k_write32(c, addr, v);
                 addr += size;
             }
-        } else {                       /* mem -> reg: mask bit 0 = D0 .. bit 15 = A7 (opposite of
-                                          reg->mem); D0 (bit 0) from the lowest address */
+        } else {                       /* mem -> reg: D0 (bit 0) from the lowest address */
             for (int b = 0; b < 16; b++) {
                 if (!(mask & (1u << b))) continue;
                 uint32_t v = (size == 2) ? m68k_read16(c, addr) : m68k_read32(c, addr);

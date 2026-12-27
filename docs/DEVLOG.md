@@ -270,3 +270,47 @@ which this ROM build never hooks during the boot-device phase) from the floppy
 path at `$E014AC`. Screen RAM stays zeroed, so the PPM is a flat palette-0
 field. Next step: make the monitor/GPIP detect read match real color hardware
 (or stub the video-mode reset) and trace why `$84` is never installed.
+
+## 16. MOVEM mask convention, planar video, color monitor detect (EmuTOS boot progress)
+
+Three fixes this round, all mirrored C <-> Pascal:
+
+- **MOVEM register-mask convention** (`src/m68k_ops.c`, `pascal/src/st_m68k.pas`,
+  encoders `tools/asm68k/src/encode.c` + `pascal/tools/asm68k/asm_encode.pas`):
+  non-predecrement modes use bit 0 = D0 .. bit 7 = D7, bit 8 = A0 .. bit 15 = A7
+  with D0 at the lowest address; **predecrement uses the bit-reversed mask**
+  (bit 15 = D0, A7 at the highest address). The previous code used bit15=D0 for
+  register-to-memory in all modes, so non-predecrement save/restore frames
+  (e.g. GEMDOS `movem.l d0/a3-a5,$68(a6)` / `movem.l $68(a5),d0/a3-a6`) were
+  scrambled and the TRAP #1 return jumped to garbage -> `Panic: Line F` /
+  `Panic: Bus Error`. Regression: `tests/test_m68k.c` Test 7 + `pascal/tests/test_m68k.pas` t7
+  (predec push/pop round-trip plus a same-mask `(a6)` round-trip),
+  `tools/asm68k/tests/test_encode.c` / `.pas` movem mask expectations.
+- **Planar video decode** (`src/shifter.c`, `pascal/src/st_shifter.pas`): low-res
+  is 4 plane words per 16 pixels (group g at `addr+g*8`, plane p at `+p*2`, bit
+  `15-(x%16)`), mid-res 2 planes per 16 pixels. The old packed-nibble decode
+  mis-rendered EmuTOS output. NEON path removed. `vbl_demo.s` now fills with
+  `$FFFFFFFF` (all planes -> colour index 15) and sets palette 15 red;
+  `test_emulator.c` / `test_emulator.pas` updated accordingly.
+- **Color monitor detect** (`src/mfp.c`, `pascal/src/st_mfp.pas`): `mfp_reset` now
+  sets `gpireg = 0xFF` so GPIP7 reads 1, which EmuTOS's monitor detect
+  (`$E0AB0A`) interprets as a color ST (bit7=0 selected mono geometry). This
+  kills the warm-reset loop via `$E0AB8A` and gives a proper color boot screen.
+
+Result: EmuTOS 1.3 boots through memory sizing, draws the welcome screen
+("EmuTOS Version ...", Atari logo), Timer C ticks at 200 Hz, `--key` injection
+works, GEMDOS (vec 33) is hooked, and the system reaches the AES event loop
+(idle STOP at `$E139E6`) with the VBL handler running.
+
+Remaining blocker: a boot-time `Pexec("COMMAND.PRG")` from the floppy path
+panics (bus error at 0) because the memory-sizing pass creates a phantom free
+block starting at `phystop` (`$42E` = 0x400000) since the bus never raises bus
+errors during the RAM-top probes, so `Malloc` returns a basepage at
+`phystop+0x18` (outside RAM). Next step: raise vector-2 bus errors for
+unmapped addresses during sizing (care needed: the early RAM-clear loop must
+not fault, i.e. sizing must produce an exact top).
+
+All suites pass: `make test` (C), `make -C pascal integration-pass`,
+`test_emulator`/`test_emulator_vbl`/`test_emulator_selftest` (37/37/0),
+asm68k `test_asm`/`test_encode`/`test_expr`/`test_object`, and C-vs-Pascal
+asm68k output parity (vbl_demo, vbl_count, selftest byte-identical).

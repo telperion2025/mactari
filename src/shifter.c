@@ -72,56 +72,30 @@ void shifter_render_line(Machine *m) {
     }
     int row = line - vis_top;
     if (row >= FB_HEIGHT) return;
-    if (s->resolution == 0) { /* low res 320x200x16: 16 pixels per word */
+    if (s->resolution == 0) { /* low res 320x200x16, planar: 20 groups of 8 bytes (4 plane words per 16 px) */
         uint32_t addr = s->base + (uint32_t)row * 160;
-#ifdef HAVE_NEON
-        /* Apple Silicon NEON path: 16-entry RGBA palette as a 64-byte table,
-           de-interleaved into 4 channel vectors (vld4q); each screen word
-           yields 4 palette indices; 16 pixels written per group via vtbl2
-           lookups per channel + interleaved vst4q store */
-        uint8_t pal[64];
-        for (int i = 0; i < 16; i++) { uint8_t c[4]; rgb12(s->palette[i], c); memcpy(pal + i * 4, c, 4); }
-        uint8x16x4_t palv = vld4q_u8(pal); /* palv.val[c][entry] = channel c */
-        uint8x8x2_t tc[4];
-        for (int c = 0; c < 4; c++)
-            tc[c] = (uint8x8x2_t){ vget_low_u8(palv.val[c]), vget_high_u8(palv.val[c]) };
-        uint8_t *dst = &s->fb[(size_t)row * FB_WIDTH * 4];
-        for (int g = 0; g < 20; g++) { /* 4 words = 16 pixels per group */
-            uint8_t idx[16];
-            for (int k = 0; k < 4; k++) {
-                uint16_t w = bus_read16(m, addr + (g * 4 + k) * 2);
-                idx[k * 4 + 0] = (uint8_t)((w >> 12) & 0xF);
-                idx[k * 4 + 1] = (uint8_t)((w >> 8) & 0xF);
-                idx[k * 4 + 2] = (uint8_t)((w >> 4) & 0xF);
-                idx[k * 4 + 3] = (uint8_t)(w & 0xF);
-            }
-            uint8x16_t v = vld1q_u8(idx);
-            uint8x8_t vlo = vget_low_u8(v), vhi = vget_high_u8(v);
-            uint8x16x4_t out;
-            for (int c = 0; c < 4; c++)
-                out.val[c] = vcombine_u8(vtbl2_u8(tc[c], vlo), vtbl2_u8(tc[c], vhi));
-            vst4q_u8(dst + g * 64, out);
-        }
-#else
         for (int x = 0; x < 320; x++) {
-            int word = x / 4;
-            int shift = 12 - 4 * (x % 4);
-            uint16_t w = bus_read16(m, addr + word * 2);
-            int ci = (w >> shift) & 0xF;
+            int g = x / 16, bit = 15 - (x % 16);
+            int ci = 0;
+            for (int p = 0; p < 4; p++) {
+                uint16_t w = bus_read16(m, addr + g * 8 + p * 2);
+                ci |= ((w >> bit) & 1) << p;
+            }
             uint8_t c[4]; rgb12(s->palette[ci], c);
             memcpy(&s->fb[(row * FB_WIDTH + x) * 4], c, 4);
         }
-#endif
         /* right border to 640 */
         uint8_t c[4]; rgb12(s->palette[0], c);
         for (int x = 320; x < FB_WIDTH; x++) memcpy(&s->fb[(row * FB_WIDTH + x) * 4], c, 4);
-    } else if (s->resolution == 1) { /* mid res 640x200x4 */
+    } else if (s->resolution == 1) { /* mid res 640x200x4, planar: 40 groups of 4 bytes (2 plane words per 16 px) */
         uint32_t addr = s->base + (uint32_t)row * 160;
         for (int x = 0; x < 640; x++) {
-            int word = x / 8;
-            int shift = 14 - 2 * (x % 8);
-            uint16_t w = bus_read16(m, addr + word * 2);
-            int ci = (w >> shift) & 3;
+            int g = x / 16, bit = 15 - (x % 16);
+            int ci = 0;
+            for (int p = 0; p < 2; p++) {
+                uint16_t w = bus_read16(m, addr + g * 4 + p * 2);
+                ci |= ((w >> bit) & 1) << p;
+            }
             uint8_t c[4]; rgb12(s->palette[ci], c);
             memcpy(&s->fb[(row * FB_WIDTH + x) * 4], c, 4);
         }

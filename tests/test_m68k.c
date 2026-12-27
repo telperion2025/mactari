@@ -130,7 +130,10 @@ int main(void) {
         CHECK((m->cpu.d[2] & 0x04) != 0); /* Z set by ADDI.W with X=1 */
         machine_destroy(m);
     }
-    /* Test 7: MOVEM.L push/pop round-trip (68000 mask: bit15=D0..bit0=A7) */
+    /* Test 7: MOVEM.L round-trips. 68000 mask: bit 0 = D0 .. bit 7 = D7,
+       bit 8 = A0 .. bit 15 = A7 (D0 at the lowest address); predecrement uses the
+       bit-reversed mask. Regression: non-predec reg->mem used bit15=D0 while
+       mem->reg used bit0=D0, scrambling EmuTOS save/restore frames (a3=$190). */
     {
         Machine *m = mk();
         uint16_t code[] = {
@@ -138,17 +141,24 @@ int main(void) {
             0x223C, 0x2222, 0x2222, /* MOVE.L #$22222222,D1 */
             0x207C, 0xAAAA, 0x0000, /* MOVEA.L #$AAAA0000,A0 */
             0x227C, 0xBBBB, 0x0000, /* MOVEA.L #$BBBB0000,A1 */
-            0x48E7, 0xC0C0,         /* MOVEM.L D0-D1/A0-A1,-(A7) (reg->mem mask: bit15=D0) */
-            0x4CDF, 0x0C0C,         /* MOVEM.L (A7)+,D2-D3/A2-A3 (mem->reg mask: bit0=D0) */
+            0x48E7, 0xC0C0,         /* MOVEM.L D0-D1/A0-A1,-(A7) predec: reversed mask */
+            0x4CDF, 0x0C0C,         /* MOVEM.L (A7)+,D2-D3/A2-A3 mask bits 2,3,10,11 */
+            0x2C7C, 0x0000, 0x3000, /* MOVEA.L #$3000,A6 */
+            0x48D6, 0x0C0C,         /* MOVEM.L D2-D3/A2-A3,(A6)  same mask both dirs */
+            0x4CDE, 0x3030,         /* MOVEM.L (A6)+,D4-D5/A4-A5 mask bits 4,5,12,13 */
         };
-        load(m, 0x1000, code, 16);
+        load(m, 0x1000, code, 23);
         boot(m, 0x2000, 0x1000);
-        for (int i = 0; i < 20; i++) m68k_step(&m->cpu);
+        for (int i = 0; i < 30; i++) m68k_step(&m->cpu);
         CHECK(m->cpu.d[2] == 0x11111111);
         CHECK(m->cpu.d[3] == 0x22222222);
         CHECK(m->cpu.a[2] == 0xAAAA0000);
         CHECK(m->cpu.a[3] == 0xBBBB0000);
         CHECK(m->cpu.ssp == 0x2000); /* push+pop balanced */
+        CHECK(m->cpu.d[4] == 0x11111111);
+        CHECK(m->cpu.d[5] == 0x22222222);
+        CHECK(m->cpu.a[4] == 0xAAAA0000);
+        CHECK(m->cpu.a[5] == 0xBBBB0000);
         machine_destroy(m);
     }
     /* Test 8: ORI/ANDI/EORI immediate to SR (word, ea=$7C) vs CCR (byte, ea=$3C).

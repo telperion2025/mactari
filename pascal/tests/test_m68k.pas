@@ -101,19 +101,25 @@ begin
   Check((m^.cpu.d[2] and $04) <> 0, 't6 addi Z with X=1');
   machine_destroy(m);
 
-  { Test 7: MOVEM.L push/pop round-trip (push mask: bit15=D0..bit0=A7;
-    pop mask is the bit-reverse: bit0=D0..bit15=A7) }
+  { Test 7: MOVEM.L round-trips. Mask convention is the same for both directions
+    (bit 0 = D0 .. bit 7 = D7, bit 8 = A0 .. bit 15 = A7); only predecrement
+    reverses the memory order. }
   m := mk;
   load(m, $1000, [$203C, $1111, $1111, $223C, $2222, $2222,
                   $207C, $AAAA, $0000, $227C, $BBBB, $0000,
-                  $48E7, $C0C0, $4CDF, $0C0C], 16);
+                  $48E7, $C0C0, $4CDF, $0C0C,
+                  $2C7C, $0000, $3000, $48D6, $0C0C, $4CDE, $3030], 23);
   boot(m, $2000, $1000);
-  for i := 1 to 20 do m68k_step(@m^.cpu);
+  for i := 1 to 30 do m68k_step(@m^.cpu);
   Check(m^.cpu.d[2] = $11111111, 't7 d2');
   Check(m^.cpu.d[3] = $22222222, 't7 d3');
   Check(m^.cpu.a[2] = $AAAA0000, 't7 a2');
   Check(m^.cpu.a[3] = $BBBB0000, 't7 a3');
   Check(m^.cpu.ssp = $2000, 't7 ssp balanced');
+  Check(m^.cpu.d[4] = $11111111, 't7 d4');
+  Check(m^.cpu.d[5] = $22222222, 't7 d5');
+  Check(m^.cpu.a[4] = $AAAA0000, 't7 a4');
+  Check(m^.cpu.a[5] = $BBBB0000, 't7 a5');
   machine_destroy(m);
 
   if failures = 0 then WriteLn('test_m68k: ALL PASS');
