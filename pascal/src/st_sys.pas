@@ -54,6 +54,7 @@ begin
     Exit($FF); { cartridge: none }
   if a >= $FF8000 then
     Exit(io_read8(m, a));
+  m^.bus_fault_addr := a;
   Result := $FF;
 end;
 
@@ -94,6 +95,11 @@ begin
     io_write8(m, a, v);
     Exit;
   end;
+  if (m^.rom_loaded <> 0) and (a >= m^.rom_base) and (a < m^.rom_base + m^.rom_size) then
+    Exit;
+  if (a >= $FA0000) and (a < $FC0000) then
+    Exit;
+  m^.bus_fault_addr := a;
 end;
 
 procedure bus_write16(m: PMachine; a: LongWord; v: Word);
@@ -112,6 +118,11 @@ begin
     io_write16(m, a, v);
     Exit;
   end;
+  if (m^.rom_loaded <> 0) and (a >= m^.rom_base) and (a < m^.rom_base + m^.rom_size) then
+    Exit;
+  if (a >= $FA0000) and (a < $FC0000) then
+    Exit;
+  m^.bus_fault_addr := a;
 end;
 
 procedure bus_write32(m: PMachine; a: LongWord; v: LongWord);
@@ -130,6 +141,7 @@ begin
   if (a >= $FF8600) and (a < $FF8610) then Exit(Byte(fdc_read(m, a)));
   if (a >= $FF8A00) and (a < $FF8A40) then Exit(Byte(blitter_read(m, a)));
   if (a >= $FF8200) and (a < $FF8270) then Exit(Byte(shifter_read(m, a)));
+  if a >= $FF9000 then m^.bus_fault_addr := a;
   Result := $FF;
 end;
 
@@ -142,6 +154,7 @@ begin
   if (a >= $FF8600) and (a < $FF8610) then Exit(fdc_read(m, a));
   if (a >= $FF8A00) and (a < $FF8A40) then Exit(blitter_read(m, a));
   if (a >= $FF8200) and (a < $FF8270) then Exit(shifter_read(m, a));
+  if a >= $FF9000 then m^.bus_fault_addr := a;
   Result := $FFFF;
 end;
 
@@ -154,6 +167,7 @@ begin
   if (a >= $FF8600) and (a < $FF8610) then begin fdc_write(m, a, Word(v)); Exit; end;
   if (a >= $FF8A00) and (a < $FF8A40) then begin blitter_write(m, a, Word(v)); Exit; end;
   if (a >= $FF8200) and (a < $FF8270) then begin shifter_write(m, a, Word(v)); Exit; end;
+  if a >= $FF9000 then m^.bus_fault_addr := a;
 end;
 
 procedure io_write16(m: PMachine; a: LongWord; v: Word);
@@ -165,6 +179,7 @@ begin
   if (a >= $FF8600) and (a < $FF8610) then begin fdc_write(m, a, v); Exit; end;
   if (a >= $FF8A00) and (a < $FF8A40) then begin blitter_write(m, a, v); Exit; end;
   if (a >= $FF8200) and (a < $FF8270) then begin shifter_write(m, a, v); Exit; end;
+  if a >= $FF9000 then m^.bus_fault_addr := a;
 end;
 
 { ---------- scheduler ---------- }

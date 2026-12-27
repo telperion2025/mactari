@@ -194,6 +194,8 @@ type
     rom_loaded: Integer;
     machine_pal: Integer;
     low_rom_overlay: Integer;
+    bus_fault_addr: LongWord;
+    bus_fault_guard: Integer;
 
     cpu: M68k;
     shifter: Shifter;

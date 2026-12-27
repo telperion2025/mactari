@@ -52,6 +52,8 @@ struct Machine {
     int      rom_loaded;
     int      machine_pal;     /* 1 = PAL 50Hz, 0 = NTSC 60Hz */
     int      low_rom_overlay; /* 1 until first write to 0x000000-0x000007 */
+    uint32_t bus_fault_addr;  /* set by bus on access to unmapped memory */
+    int      bus_fault_guard; /* recursion guard while raising vector 2 */
 
     M68k     cpu;
     Shifter  shifter;

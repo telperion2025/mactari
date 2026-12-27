@@ -314,3 +314,35 @@ All suites pass: `make test` (C), `make -C pascal integration-pass`,
 `test_emulator`/`test_emulator_vbl`/`test_emulator_selftest` (37/37/0),
 asm68k `test_asm`/`test_encode`/`test_expr`/`test_object`, and C-vs-Pascal
 asm68k output parity (vbl_demo, vbl_count, selftest byte-identical).
+
+## 17. Bus errors for unmapped memory + correct ST DMA/FDC register model
+
+Two hardware-fidelity fixes, mirrored C <-> Pascal:
+
+- **Bus errors (vector 2)** for unmapped addresses: `bus.c`/`st_sys.pas` now set
+  `Machine.bus_fault_addr` on accesses to `[ram_size, 0xFF8000)` and to unmapped
+  addresses above the I/O page (`>= 0xFF9000`; the `0xFF8000-0xFF8FFF` page floats
+  as on real hardware). The CPU wrappers in `m68k_core.c`/`st_m68k.pas` raise
+  vector 2 after a faulting access (guarded against recursion). This makes
+  EmuTOS's bus-error-protected RAM probes (e.g. `E00C08`) work correctly:
+  `phystop` comes out exactly 0x400000, the alternate-RAM detect leaves
+  `$5A4=0`, and the `$3590` config probe of `0xFFFFFE00` correctly fails, so the
+  phantom free md block at `[0x400000, 0xC00000)` that made `Malloc` return
+  out-of-RAM basepages (-> `Pexec` panic) is no longer created.
+- **ST DMA/FDC register model** in `fdc.c`/`st_fdc.pas`: `$FF8604` is the DMA
+  mode register (bit 8 = DMA status on `$FF8606`, bit 7 = ACSI/HDC), `$FF8606`
+  selects the FDC register with bit 7 set (bits 2:1) and writes data with bit 7
+  clear (type II/III command bytes select reg 0 and are also executed),
+  `$FF8609/0B/0D` are the DMA address bytes. WD1772 restore/seek now set the
+  track-0 status bit (0x04). `tests/test_fdc.c` + `pascal/tests/test_fdc.pas`
+  updated to the real protocol.
+
+Boot status: EmuTOS 1.3 boots through memory sizing, shows the welcome screen,
+ticks Timer C at 200 Hz, and runs the AES event loop with `--key` injection
+working. Remaining blocker: a boot-time `Pexec` from the floppy path still
+panics (trap1 context of a basepage near the screen top is garbage), so the
+desktop is not drawn yet; that is the next target.
+
+All suites pass: `make test`, `make -C pascal integration-pass`,
+`make -C tools/asm68k test integration` (selftest 37/37/0), and C-vs-Pascal
+asm68k parity (vbl_demo, vbl_count, selftest byte-identical).

@@ -6,12 +6,22 @@
 /* ---------- bus wrappers with cycle counting ---------- */
 static void add_cycles(M68k *c, int n) { c->cycles += n; if (c->m) c->m->cycles += n; }
 
-uint8_t m68k_read8(M68k *c, uint32_t a)  { add_cycles(c, 4); return bus_read8(c->m, a); }
-uint16_t m68k_read16(M68k *c, uint32_t a) { add_cycles(c, 4); return bus_read16(c->m, a & ~1u); }
-uint32_t m68k_read32(M68k *c, uint32_t a) { add_cycles(c, 8); uint32_t h = bus_read16(c->m, a & ~1u); uint32_t l = bus_read16(c->m, (a & ~1u) + 2); return (h << 16) | l; }
-void m68k_write8 (M68k *c, uint32_t a, uint8_t v)  { add_cycles(c, 4); bus_write8(c->m, a, v); }
-void m68k_write16(M68k *c, uint32_t a, uint16_t v){ add_cycles(c, 4); bus_write16(c->m, a & ~1u, v); }
-void m68k_write32(M68k *c, uint32_t a, uint32_t v){ add_cycles(c, 8); bus_write16(c->m, a & ~1u, (uint16_t)(v >> 16)); bus_write16(c->m, (a & ~1u) + 2, (uint16_t)v); }
+/* Raise a vector-2 bus error if the last bus access hit unmapped memory. */
+static void check_bus_fault(M68k *c) {
+    if (c->m->bus_fault_addr && !c->m->bus_fault_guard) {
+        c->m->bus_fault_addr = 0;
+        c->m->bus_fault_guard = 1;
+        m68k_raise_exception(c, 2);
+        c->m->bus_fault_guard = 0;
+    }
+}
+
+uint8_t m68k_read8(M68k *c, uint32_t a)  { add_cycles(c, 4); c->m->bus_fault_addr = 0; uint8_t v = bus_read8(c->m, a); check_bus_fault(c); return v; }
+uint16_t m68k_read16(M68k *c, uint32_t a) { add_cycles(c, 4); c->m->bus_fault_addr = 0; uint16_t v = bus_read16(c->m, a & ~1u); check_bus_fault(c); return v; }
+uint32_t m68k_read32(M68k *c, uint32_t a) { add_cycles(c, 8); c->m->bus_fault_addr = 0; uint32_t h = bus_read16(c->m, a & ~1u); uint32_t l = bus_read16(c->m, (a & ~1u) + 2); check_bus_fault(c); return (h << 16) | l; }
+void m68k_write8 (M68k *c, uint32_t a, uint8_t v)  { add_cycles(c, 4); c->m->bus_fault_addr = 0; bus_write8(c->m, a, v); check_bus_fault(c); }
+void m68k_write16(M68k *c, uint32_t a, uint16_t v){ add_cycles(c, 4); c->m->bus_fault_addr = 0; bus_write16(c->m, a & ~1u, v); check_bus_fault(c); }
+void m68k_write32(M68k *c, uint32_t a, uint32_t v){ add_cycles(c, 8); c->m->bus_fault_addr = 0; bus_write16(c->m, a & ~1u, (uint16_t)(v >> 16)); bus_write16(c->m, (a & ~1u) + 2, (uint16_t)v); check_bus_fault(c); }
 
 uint16_t m68k_fetch16(M68k *c) { uint16_t v = m68k_read16(c, c->pc); c->pc += 2; return v; }
 uint32_t m68k_fetch32(M68k *c) { uint32_t v = m68k_read32(c, c->pc); c->pc += 4; return v; }

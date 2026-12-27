@@ -51,16 +51,33 @@ begin
     Inc(c^.m^.cycles, QWord(n));
 end;
 
+procedure check_bus_fault(c: PM68k); forward;
+
+procedure check_bus_fault(c: PM68k);
+begin
+  if (c^.m^.bus_fault_addr <> 0) and (c^.m^.bus_fault_guard = 0) then
+  begin
+    c^.m^.bus_fault_addr := 0;
+    c^.m^.bus_fault_guard := 1;
+    m68k_raise_exception(c, 2);
+    c^.m^.bus_fault_guard := 0;
+  end;
+end;
+
 function m68k_read8(c: PM68k; a: LongWord): Byte;
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   Result := bus_read8(c^.m, a);
+  check_bus_fault(c);
 end;
 
 function m68k_read16(c: PM68k; a: LongWord): Word;
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   Result := bus_read16(c^.m, a and (not LongWord(1)));
+  check_bus_fault(c);
 end;
 
 function m68k_read32(c: PM68k; a: LongWord): LongWord;
@@ -68,28 +85,36 @@ var
   h, l: LongWord;
 begin
   add_cycles(c, 8);
+  c^.m^.bus_fault_addr := 0;
   h := bus_read16(c^.m, a and (not LongWord(1)));
   l := bus_read16(c^.m, (a and (not LongWord(1))) + 2);
+  check_bus_fault(c);
   Result := (h shl 16) or l;
 end;
 
 procedure m68k_write8(c: PM68k; a: LongWord; v: Byte);
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   bus_write8(c^.m, a, v);
+  check_bus_fault(c);
 end;
 
 procedure m68k_write16(c: PM68k; a: LongWord; v: Word);
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   bus_write16(c^.m, a and (not LongWord(1)), v);
+  check_bus_fault(c);
 end;
 
 procedure m68k_write32(c: PM68k; a: LongWord; v: LongWord);
 begin
   add_cycles(c, 8);
+  c^.m^.bus_fault_addr := 0;
   bus_write16(c^.m, a and (not LongWord(1)), Word(v shr 16));
   bus_write16(c^.m, (a and (not LongWord(1))) + 2, Word(v and $FFFF));
+  check_bus_fault(c);
 end;
 
 function m68k_fetch16(c: PM68k): Word;
