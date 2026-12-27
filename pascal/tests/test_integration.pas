@@ -43,7 +43,9 @@ begin
   full[9] := $20C0;                                 { loop: MOVE.L D0,(A0)+ }
   full[10] := $51C9; full[11] := $FFFC;              { DBRA D1,loop }
   full[12] := $33FC; full[13] := $0F00; full[14] := $00FF; full[15] := $8242;
-  full[16] := $33FC; full[17] := $0FF0; full[18] := $00FF; full[19] := $8254;
+  { palette[15] = yellow: planar fill 0xAA55AA55 puts the same word in all four
+    planes, so every pixel gets color index 0xF }
+  full[16] := $33FC; full[17] := $0FF0; full[18] := $00FF; full[19] := $825E;
   full[20] := $13FC; full[21] := $01; full[22] := $00; full[23] := $00FF; full[24] := $8201;
   full[25] := $13FC; full[26] := $00; full[27] := $00; full[28] := $00FF; full[29] := $8203;
 

@@ -5,9 +5,9 @@
 ;
 ; What it does:
 ;   - points the shifter at a screen buffer at $10000
-;   - fills the first 25 screen rows (1000 long words) with $11111111
-;     (every pixel = colour index 1)
-;   - sets palette 0 (border / unfilled area) to blue, palette 1 to red
+;   - fills the first 25 screen rows (1000 long words) with $FFFFFFFF
+;     (every plane bit set -> every pixel = colour index 15)
+;   - sets palette 0 (border / unfilled area) to blue, palette 15 to red
 ;   - spins forever
 ;
 ; Verified pixel-exactly by tests/test_emulator.c (`make integration`).
@@ -24,13 +24,13 @@ start:
         move.b  #$00,$FF8205    ; video base low
 
         lea     $10000,a0       ; screen buffer
-        move.l  #$11111111,d0   ; fill pattern: every pixel = colour 1
+        move.l  #$FFFFFFFF,d0   ; fill pattern: every pixel = colour 15 (planar)
         move.w  #999,d1         ; dbra loops count+1 times -> 1000 longs = 25 rows
 fill:
         move.l  d0,(a0)+
         dbra    d1,fill
 
         move.w  #$000F,$FF8240  ; palette 0 (border/unfilled) = blue
-        move.w  #$0F00,$FF8242  ; palette 1 (filled pixels) = red
+        move.w  #$0F00,$FF825E  ; palette 15 (filled pixels) = red
 
 spin:   bra.s   spin

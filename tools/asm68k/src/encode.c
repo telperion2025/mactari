@@ -794,7 +794,8 @@ static int enc_shift(Asm *a, int type, int dr, const char *name,
 
 /* ---- movem ----
  * word = 0x4880 | (dr<<10) | (is_long<<6) | ea ; mask word follows.
- * 68000 mask convention: bit 15 = D0 .. bit 8 = D7, bit 7 = A0 .. bit 0 = A7. */
+ * 68000 mask convention: bit 0 = D0 .. bit 7 = D7, bit 8 = A0 .. bit 15 = A7;
+ * predecrement (register-to-memory only) uses the bit-reversed mask. */
 static int parse_reglist(Asm *a, const char *s, uint16_t *mask) {
     *mask = 0;
     char buf[128];
@@ -823,10 +824,10 @@ static int parse_reglist(Asm *a, const char *s, uint16_t *mask) {
                 asm_error(a, "movem: bad register range '%s'", item);
                 return -1;
             }
-            for (int r = r1; r <= r2; r++) *mask |= (uint16_t)(1u << (15 - (r + (is_addr ? 8 : 0))));
+            for (int r = r1; r <= r2; r++) *mask |= (uint16_t)(1u << (r + (is_addr ? 8 : 0)));
         } else {
             if (r1 < 0) { asm_error(a, "movem: bad register '%s'", item); return -1; }
-            *mask |= (uint16_t)(1u << (15 - (r1 + (is_addr ? 8 : 0))));
+            *mask |= (uint16_t)(1u << (r1 + (is_addr ? 8 : 0)));
         }
     }
     if (!*mask) { asm_error(a, "movem: empty register list"); return -1; }
@@ -859,6 +860,12 @@ static int enc_movem(Asm *a, const char *suf, char **ops, int nops) {
         asm_error(a, "movem: bad addressing mode"); return -1;
     }
     if (dr == 1 && ea.mode == 4) { asm_error(a, "movem: predecrement only valid register-to-memory"); return -1; }
+    if (dr == 0 && ea.mode == 4) {
+        /* predecrement uses the bit-reversed register mask */
+        uint16_t rm = 0;
+        for (int b = 0; b < 16; b++) if (mask & (1u << b)) rm |= (uint16_t)(1u << (15 - b));
+        mask = rm;
+    }
     out16(a, (uint16_t)(0x4880 | (dr << 10) | ((size == 4) << 6) |
                         (ea.mode << 3) | ea.reg));
     ea_emit(a, &ea, size);

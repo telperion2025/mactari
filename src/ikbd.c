@@ -7,6 +7,7 @@ void ikbd_reset(Machine *m) {
     memset(k, 0, sizeof *k);
     k->ctrl = 0x16; /* typical: 8N1, /16, rx irq enabled? start disabled */
     k->status = 0x02; /* TDRE */
+    mfp_set_gpip(m, 4, 0); /* ACIA interrupt line released */
     k->abs_max_x = 319; k->abs_max_y = 199;
 }
 
@@ -15,6 +16,7 @@ static void ikbd_push_rx(Machine *m, uint8_t b) {
     if (k->rx_n < IKBD_BUF) k->rx_buf[k->rx_n++] = b;
     k->status |= 0x01; /* RDRF */
     if (k->ctrl & 0x80) { /* rx interrupt enable */
+        k->status |= 0x80; /* IRQ */
         k->irq = 1;
         mfp_set_gpip(m, 4, 1);
     }
@@ -81,13 +83,13 @@ void ikbd_write(Machine *m, uint32_t a, uint8_t v) {
 
 uint8_t ikbd_read(Machine *m, uint32_t a) {
     Ikbd *k = &m->ikbd;
-    if (a == 0xFFFC00) return k->ctrl;
+    if (a == 0xFFFC00) return k->status;
     if (a == 0xFFFC02) {
         uint8_t b = 0xFF;
         if (k->rx_n > 0) {
             b = k->rx_buf[0];
             memmove(k->rx_buf, k->rx_buf + 1, --k->rx_n);
-            if (k->rx_n == 0) { k->status &= ~0x01; k->irq = 0; mfp_set_gpip(m, 4, 0); }
+            if (k->rx_n == 0) { k->status &= ~0x81; k->irq = 0; mfp_set_gpip(m, 4, 0); }
         }
         return b;
     }

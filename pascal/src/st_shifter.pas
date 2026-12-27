@@ -101,7 +101,7 @@ end;
 procedure shifter_render_line(m: PMachine);
 var
   s: PShifter;
-  line, vis_top, vis_lines, row, x, wordidx, shift, ci, width, y, sub, r, bit, on: Integer;
+  line, vis_top, vis_lines, row, x, wordidx, shift, ci, width, y, sub, r, bit, on, g, p: Integer;
   addr: LongWord;
   w: Word;
   c: array[0..3] of Byte;
@@ -127,14 +127,18 @@ begin
   if row >= FB_HEIGHT then Exit;
   if s^.resolution = 0 then
   begin
-    { low res 320x200x16: 4 pixels per word }
+    { low res 320x200x16, planar: 20 groups of 8 bytes (4 plane words per 16 px) }
     addr := s^.base + LongWord(row) * 160;
     for x := 0 to 319 do
     begin
-      wordidx := x div 4;
-      shift := 12 - 4 * (x mod 4);
-      w := bus_read16(m, addr + LongWord(wordidx) * 2);
-      ci := (w shr shift) and $F;
+      g := x div 16;
+      bit := 15 - (x mod 16);
+      ci := 0;
+      for p := 0 to 3 do
+      begin
+        w := bus_read16(m, addr + LongWord(g * 8 + p * 2));
+        ci := ci or (((w shr bit) and 1) shl p);
+      end;
       rgb12(s^.palette[ci], @c[0]);
       Move(c[0], s^.fb[(row * FB_WIDTH + x) * 4], 4);
     end;
@@ -144,14 +148,18 @@ begin
   end
   else if s^.resolution = 1 then
   begin
-    { mid res 640x200x4 }
+    { mid res 640x200x4, planar: 40 groups of 4 bytes (2 plane words per 16 px) }
     addr := s^.base + LongWord(row) * 160;
     for x := 0 to 639 do
     begin
-      wordidx := x div 8;
-      shift := 14 - 2 * (x mod 8);
-      w := bus_read16(m, addr + LongWord(wordidx) * 2);
-      ci := (w shr shift) and 3;
+      g := x div 16;
+      bit := 15 - (x mod 16);
+      ci := 0;
+      for p := 0 to 1 do
+      begin
+        w := bus_read16(m, addr + LongWord(g * 4 + p * 2));
+        ci := ci or (((w shr bit) and 1) shl p);
+      end;
       rgb12(s^.palette[ci], @c[0]);
       Move(c[0], s^.fb[(row * FB_WIDTH + x) * 4], 4);
     end;

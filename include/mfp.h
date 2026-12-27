@@ -26,30 +26,30 @@ void mfp_advance(struct Machine *m, double mfp_cycles); /* bulk advance in MFP c
 void mfp_set_gpip(struct Machine *m, int bit, int level); /* external device lines */
 int  mfp_iack(struct Machine *m); /* returns vector for IACK, -1 if none */
 
-/* register indices (byte offset from 0xFF8900, even addresses) */
-#define MFP_GPIPDDR 0x01
+/* register indices: real 68901 byte offsets from base (0xFFFA00 or alias 0xFF8900) */
+#define MFP_GPIP    0x01
 #define MFP_AER     0x03
 #define MFP_DDR     0x05
-#define MFP_IERA    0x09
-#define MFP_IERB    0x0B
-#define MFP_IPRA    0x0D
-#define MFP_IPRB    0x0F
-#define MFP_ISRA    0x11
-#define MFP_ISRB    0x13
-#define MFP_IMRA    0x15
-#define MFP_IMRB    0x17
-#define MFP_VR      0x19
-#define MFP_TACR    0x1B
-#define MFP_TBCR    0x1D
-#define MFP_TCDCR   0x1F
-#define MFP_TADR    0x21
-#define MFP_TBDR    0x23
-#define MFP_TCDR    0x25
-#define MFP_TDDR    0x27
-#define MFP_SCR     0x29
-#define MFP_UCR     0x2B
-#define MFP_RSR     0x2D
-#define MFP_TSR     0x2F
-#define MFP_UDR     0x31
+#define MFP_IERA    0x07
+#define MFP_IERB    0x09
+#define MFP_IPRA    0x0B
+#define MFP_IPRB    0x0D
+#define MFP_ISRA    0x0F
+#define MFP_ISRB    0x11
+#define MFP_IMRA    0x13
+#define MFP_IMRB    0x15
+#define MFP_VR      0x17
+#define MFP_TACR    0x19
+#define MFP_TBCR    0x1B
+#define MFP_TCDCR   0x1D
+#define MFP_TADR    0x1F
+#define MFP_TBDR    0x21
+#define MFP_TCDR    0x23
+#define MFP_TDDR    0x25
+#define MFP_SCR     0x27
+#define MFP_UCR     0x29
+#define MFP_RSR     0x2B
+#define MFP_TSR     0x2D
+#define MFP_UDR     0x2F
 
 #endif

@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static int machine_iack(Machine *m, int level);
+
 Machine *machine_create(int pal, uint32_t ram_size) {
     Machine *m = calloc(1, sizeof(Machine));
     if (ram_size > RAM_MAX) ram_size = RAM_MAX;
@@ -14,7 +16,7 @@ Machine *machine_create(int pal, uint32_t ram_size) {
     m->rom_size = 0;
     m->log = stderr;
     m->cpu.m = m;
-    m->cpu.iack = NULL; /* set below */
+    m->cpu.iack = machine_iack; /* MFP supplies the level-6 vector */
     return m;
 }
 
@@ -62,6 +64,12 @@ void sched_run_due(Machine *m) {
 uint32_t machine_frame_cycles(const Machine *m) {
     /* PAL: 313 lines * 512 cycles = 160256; NTSC: 263*512 = 134656 */
     return shifter_frame_cycles(m);
+}
+
+/* interrupt-acknowledge: level 6 comes from the MFP (vector = VR base + source) */
+static int machine_iack(Machine *m, int level) {
+    if (level == 6) return mfp_iack(m);
+    return 24 + level; /* autovector */
 }
 
 /* ---------- IPL aggregation ---------- */

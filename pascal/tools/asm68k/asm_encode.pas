@@ -1100,7 +1100,7 @@ begin
         Exit(-1);
       end;
       for r := r1 to r2 do
-        mask := mask or Word(1 shl (15 - (r + Ord(is_addr) * 8)));
+        mask := mask or Word(1 shl (r + Ord(is_addr) * 8));
     end
     else
     begin
@@ -1109,7 +1109,7 @@ begin
         asm_error(a, 'movem: bad register ''' + item + '''');
         Exit(-1);
       end;
-      mask := mask or Word(1 shl (15 - (r1 + Ord(is_addr) * 8)));
+      mask := mask or Word(1 shl (r1 + Ord(is_addr) * 8));
     end;
   end;
   if mask = 0 then
@@ -1129,9 +1129,9 @@ end;
 
 function enc_movem(a: PAsmState; const suf: string; const ops: array of string; nops: Integer): Integer;
 var
-  size, dr: Integer;
+  size, dr, i: Integer;
   list_s, ea_s: string;
-  mask: Word;
+  mask, rm: Word;
   ea: TEA;
 begin
   if nops <> 2 then begin asm_error(a, 'movem expects reglist,<ea> or <ea>,reglist'); Exit(-1); end;
@@ -1142,6 +1142,8 @@ begin
   if is_reglist(ops[0]) then begin dr := 0; list_s := ops[0]; ea_s := ops[1]; end
   else if is_reglist(ops[1]) then begin dr := 1; list_s := ops[1]; ea_s := ops[0]; end
   else begin asm_error(a, 'movem: one operand must be a register list'); Exit(-1); end;
+  { mask convention: bit 0 = D0 .. bit 7 = D7, bit 8 = A0 .. bit 15 = A7;
+    predecrement (register-to-memory only) uses the bit-reversed mask }
   if parse_reglist(a, list_s, mask) <> 0 then Exit(-1);
   if parse_ea(a, ea_s, ea) <> 0 then Exit(-1);
   if (ea.is_imm <> 0) or ((ea.mode = 7) and ((ea.reg = 2) or (ea.reg = 3))) or
@@ -1154,6 +1156,13 @@ begin
   begin
     asm_error(a, 'movem: predecrement only valid register-to-memory');
     Exit(-1);
+  end;
+  if (dr = 0) and (ea.mode = 4) then
+  begin
+    rm := 0;
+    for i := 0 to 15 do
+      if (mask and Word(1 shl i)) <> 0 then rm := rm or Word(1 shl (15 - i));
+    mask := rm;
   end;
   out16(a, Word($4880 or (dr shl 10) or (Ord(size = 4) shl 6) or (ea.mode shl 3) or ea.reg));
   ea_emit(a, @ea, size);

@@ -22,7 +22,7 @@ int main(void) {
         0x20C0,                     /* loop: MOVE.L D0,(A0)+ */
         0x51C9, 0xFFFC,             /* DBRA D1,loop */
         0x33FC, 0x0F00, 0x00FF, 0x8242, /* MOVE.W #$0F00,$FF8242 palette[1]=red */
-        0x33FC, 0x0FF0, 0x00FF, 0x8254, /* MOVE.W #$0FF0,$FF8254 palette[10]=yellow */
+        0x33FC, 0x0FF0, 0x00FF, 0x825E, /* MOVE.W #$0FF0,$FF825E palette[15]=yellow */
         0x13FC, 0x01, 0x00, 0x00FF, 0x8201, /* MOVE.B #1,$FF8201 video base hi */
         0x13FC, 0x00, 0x00, 0x00FF, 0x8203, /* MOVE.B #0,$FF8203 video base mid */
         0x60FE,                     /* bra.s * (spin) */
@@ -51,12 +51,13 @@ int main(void) {
     CHECK(vbl_count == 3);
     /* screen memory was filled */
     CHECK(bus_read32(m, 0x10000) == 0xAA55AA55);
-    /* framebuffer rendered: first visible pixel uses palette index from 0xAA55 -> 0xA -> yellow */
+    /* framebuffer rendered: first visible pixel nonzero */
     int pix_nonzero = 0;
     for (int i = 0; i < 320 * 200 * 4; i += 4)
         if (m->shifter.fb[i] || m->shifter.fb[i + 1] || m->shifter.fb[i + 2]) { pix_nonzero = 1; break; }
     CHECK(pix_nonzero);
-    /* exact pixel: 0xAA55 high nibble = 0xA -> palette[10] = 0xFF0 (yellow).
+    /* exact pixel: planar low-res, fill 0xAA55AA55 repeats the same word in all
+       four planes, so each pixel's color index is 0xF -> palette[15] = yellow.
        Row 2 (not 0): the run ends inside the next frame's border, which
        overwrites fb rows 0-1 with the border color. */
     const uint8_t *px = &m->shifter.fb[2 * FB_WIDTH * 4];

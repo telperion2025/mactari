@@ -188,11 +188,14 @@ begin
   case cmd and $F0 of
     $00: begin { restore }
       f^.track := 0; f^.data := 0;
-      f^.status := f^.status and (not $04);
+      f^.status := (f^.status and (not $10)) or $04;
       fdc_complete_cmd(m);
     end;
     $10: begin { seek }
       f^.track := f^.data;
+      f^.status := f^.status and (not $10);
+      if f^.track = 0 then f^.status := f^.status or $04
+      else f^.status := f^.status and (not $04);
       fdc_complete_cmd(m);
     end;
     $20, $30, $40, $50, $60, $70: begin { step variants }
@@ -264,20 +267,29 @@ begin
   fdc_irq(m, 1);
 end;
 
+function dma_status(f: PFdc): Word;
+begin
+  if f^.sector_count = 0 then Result := $01 else Result := $00;
+end;
+
 function fdc_read(m: PMachine; a: LongWord): Word;
 var
   f: PFdc;
-  hdc: Integer;
 begin
   f := @m^.fdc;
-  hdc := (f^.dma_mode shr 7) and 1;
-  if a = $FF8604 then Exit(f^.sector_count);
+  if a = $FF8604 then Exit(dma_status(f));
   if a = $FF8606 then
   begin
-    if hdc <> 0 then
+    if (f^.dma_mode and $100) <> 0 then Exit(dma_status(f));
+    if (f^.dma_mode and $80) <> 0 then
     begin
-      if f^.acsi_buf_len > 0 then Exit(f^.acsi_buf[f^.acsi_buf_pos])
-      else Exit(0);
+      if f^.acsi_buf_len > f^.acsi_buf_pos then
+      begin
+        Result := f^.acsi_buf[f^.acsi_buf_pos];
+        Inc(f^.acsi_buf_pos);
+        Exit;
+      end;
+      Exit(0);
     end;
     case f^.cmd_sel of
       1: Exit(f^.track);
@@ -287,7 +299,6 @@ begin
       Exit(f^.status);
     end;
   end;
-  if a = $FF8609 then Exit(f^.dma_mode);
   Result := $FFFF;
 end;
 
@@ -296,19 +307,11 @@ var
   f: PFdc;
 begin
   f := @m^.fdc;
-  if a = $FF8604 then begin f^.sector_count := v; Exit; end;
+  if a = $FF8604 then begin f^.dma_mode := v and $1FF; Exit; end;
   if a = $FF8606 then
   begin
-    if (f^.dma_mode and $80) = 0 then
-    begin
-      case f^.cmd_sel of
-        0: if (f^.status and $01) = 0 then fdc_command(m, Byte(v));
-        1: f^.track := v and $FF;
-        2: f^.sector := v and $FF;
-        3: f^.data := v and $FF;
-      end;
-    end
-    else
+    if (f^.dma_mode and $100) <> 0 then begin f^.sector_count := v and $FF; Exit; end;
+    if (f^.dma_mode and $80) <> 0 then
     begin
       if f^.acsi_len < 10 then
       begin
@@ -317,24 +320,26 @@ begin
       end;
       if f^.acsi_len = 6 then
         fdc_acsi_exec(m);
+      Exit;
+    end;
+    if (v and $80) <> 0 then
+    begin
+      f^.cmd_sel := (v shr 1) and 3;
+      if (f^.cmd_sel = 0) and ((f^.status and $01) = 0) then
+        fdc_command(m, Byte(v));
+      Exit;
+    end;
+    case f^.cmd_sel of
+      0: if (f^.status and $01) = 0 then fdc_command(m, Byte(v));
+      1: f^.track := v and $FF;
+      2: f^.sector := v and $FF;
+      3: f^.data := v and $FF;
     end;
     Exit;
   end;
-  if (a = $FF8609) or (a = $FF860B) or (a = $FF860D) then
-  begin
-    if ((v and $100) <> 0) or (a <> $FF8609) then
-    begin
-      if a = $FF8609 then f^.dma_addr := (f^.dma_addr and $00FFFF) or (LongWord(v and $FF) shl 16);
-      if a = $FF860B then f^.dma_addr := (f^.dma_addr and $FF00FF) or (LongWord(v and $FF) shl 8);
-      if a = $FF860D then f^.dma_addr := (f^.dma_addr and $FFFF00) or (v and $FF);
-    end;
-    if a = $FF8609 then
-    begin
-      f^.dma_mode := v and $1FF;
-      f^.cmd_sel := (v shr 3) and 3;
-    end;
-    Exit;
-  end;
+  if a = $FF8609 then f^.dma_addr := (f^.dma_addr and $00FFFF) or (LongWord(v and $FF) shl 16);
+  if a = $FF860B then f^.dma_addr := (f^.dma_addr and $FF00FF) or (LongWord(v and $FF) shl 8);
+  if a = $FF860D then f^.dma_addr := (f^.dma_addr and $FFFF00) or (v and $FF);
 end;
 
 procedure fdc_advance(m: PMachine; cpu_cycles: QWord);

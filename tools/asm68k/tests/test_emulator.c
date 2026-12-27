@@ -57,14 +57,14 @@ int main(void) {
     CHECK(frames == 3);
 
     /* screen buffer: rows 0..24 filled by the assembled dbra loop */
-    CHECK(bus_read32(m, 0x10000) == 0x11111111);          /* row 0 */
-    CHECK(bus_read32(m, 0x10000 + 24 * 160) == 0x11111111); /* row 24 */
+    CHECK(bus_read32(m, 0x10000) == 0xFFFFFFFF);          /* row 0 */
+    CHECK(bus_read32(m, 0x10000 + 24 * 160) == 0xFFFFFFFF); /* row 24 */
     CHECK(bus_read32(m, 0x10000 + 25 * 160) == 0);          /* row 25 untouched */
 
     /* video registers written by the assembled code */
     CHECK(m->shifter.base == 0x10000);
     CHECK(m->shifter.palette[0] == 0x000F); /* blue */
-    CHECK(m->shifter.palette[1] == 0x0F00); /* red */
+    CHECK(m->shifter.palette[15] == 0x0F00); /* red */
 
     /* rendered framebuffer */
     check_pixel(m, 10, 100, 255, 0, 0, "filled screen row 10");

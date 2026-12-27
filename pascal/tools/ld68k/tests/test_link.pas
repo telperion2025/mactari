@@ -85,12 +85,12 @@ begin
 
   for i := 1 to 3 do machine_run_frame(m);
 
-  Check(bus_read32(m, $10000) = $11111111, 'fill row0');
-  Check(bus_read32(m, $10000 + 24 * 160) = $11111111, 'fill row24');
+  Check(bus_read32(m, $10000) = $FFFFFFFF, 'fill row0');
+  Check(bus_read32(m, $10000 + 24 * 160) = $FFFFFFFF, 'fill row24');
   Check(bus_read32(m, $10000 + 25 * 160) = 0, 'row25');
 
   Check(m^.shifter.palette[0] = $000F, 'pal0');
-  Check(m^.shifter.palette[1] = $0F00, 'pal1');
+  Check(m^.shifter.palette[15] = $0F00, 'pal15');
   Check(m^.shifter.base = $10000, 'vbase');
 
   msg := bus_read32(m, $4000);

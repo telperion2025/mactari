@@ -32,10 +32,10 @@ int main(void) {
     /* emulate TOS-style access: select track/sector regs, issue READ SECTOR (0x80),
        with DMA addr = 0x4000, then let DMA fill memory */
     Fdc *fd = &m->fdc;
-    fdc_write(m, 0xFF8609, 1 << 3); fdc_write(m, 0xFF8606, 0);    /* track = 0 */
-    fdc_write(m, 0xFF8609, 2 << 3); fdc_write(m, 0xFF8606, 1);    /* sector = 1 */
+    fdc_write(m, 0xFF8606, 0x82); fdc_write(m, 0xFF8606, 0);    /* select track reg, track = 0 */
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8606, 1);    /* select sector reg, sector = 1 */
     fd->dma_addr = 0x4000;
-    fdc_write(m, 0xFF8609, 0);                                    /* cmd_sel = 0 */
+    fdc_write(m, 0xFF8606, 0x80);                                /* select cmd/status reg */
     fdc_write(m, 0xFF8606, 0x80); /* READ SECTOR (single) */
     machine_run(m, 100000); /* plenty for 512 bytes * 8 cycles + overhead */
     CHECK(bus_read8(m, 0x4000) == 0x5A);

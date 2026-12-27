@@ -51,16 +51,33 @@ begin
     Inc(c^.m^.cycles, QWord(n));
 end;
 
+procedure check_bus_fault(c: PM68k); forward;
+
+procedure check_bus_fault(c: PM68k);
+begin
+  if (c^.m^.bus_fault_addr <> 0) and (c^.m^.bus_fault_guard = 0) then
+  begin
+    c^.m^.bus_fault_addr := 0;
+    c^.m^.bus_fault_guard := 1;
+    m68k_raise_exception(c, 2);
+    c^.m^.bus_fault_guard := 0;
+  end;
+end;
+
 function m68k_read8(c: PM68k; a: LongWord): Byte;
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   Result := bus_read8(c^.m, a);
+  check_bus_fault(c);
 end;
 
 function m68k_read16(c: PM68k; a: LongWord): Word;
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   Result := bus_read16(c^.m, a and (not LongWord(1)));
+  check_bus_fault(c);
 end;
 
 function m68k_read32(c: PM68k; a: LongWord): LongWord;
@@ -68,28 +85,36 @@ var
   h, l: LongWord;
 begin
   add_cycles(c, 8);
+  c^.m^.bus_fault_addr := 0;
   h := bus_read16(c^.m, a and (not LongWord(1)));
   l := bus_read16(c^.m, (a and (not LongWord(1))) + 2);
+  check_bus_fault(c);
   Result := (h shl 16) or l;
 end;
 
 procedure m68k_write8(c: PM68k; a: LongWord; v: Byte);
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   bus_write8(c^.m, a, v);
+  check_bus_fault(c);
 end;
 
 procedure m68k_write16(c: PM68k; a: LongWord; v: Word);
 begin
   add_cycles(c, 4);
+  c^.m^.bus_fault_addr := 0;
   bus_write16(c^.m, a and (not LongWord(1)), v);
+  check_bus_fault(c);
 end;
 
 procedure m68k_write32(c: PM68k; a: LongWord; v: LongWord);
 begin
   add_cycles(c, 8);
+  c^.m^.bus_fault_addr := 0;
   bus_write16(c^.m, a and (not LongWord(1)), Word(v shr 16));
   bus_write16(c^.m, (a and (not LongWord(1))) + 2, Word(v and $FFFF));
+  check_bus_fault(c);
 end;
 
 function m68k_fetch16(c: PM68k): Word;
@@ -246,12 +271,18 @@ var
   vaddr: LongWord;
 begin
   old_sr := c^.sr;
-  push32(c, c^.pc);
-  push16(c, old_sr);
-  c^.sr := c^.sr or SR_S;
-  c^.sr := c^.sr and (not SR_T);
+  { switch to supervisor first: the frame always goes on the supervisor stack }
+  if (old_sr and SR_S) = 0 then
+  begin
+    c^.usp := c^.a[7];
+    c^.a[7] := c^.ssp;
+  end;
+  c^.sr := (old_sr or SR_S) and (not SR_T);
   if (vec >= 24) and (vec <= 31) then
     c^.sr := (c^.sr and (not SR_IPL)) or Word((vec - 24) shl 8);
+  push32(c, c^.pc);
+  push16(c, old_sr);
+  c^.ssp := c^.a[7];
   vaddr := LongWord(vec) * 4;
   c^.pc := m68k_read32(c, vaddr);
 end;
@@ -314,11 +345,16 @@ begin
       vec := 24 + level;
     old_sr := c^.sr;
     c^.stopped := 0;
+    if (old_sr and SR_S) = 0 then
+    begin
+      c^.usp := c^.a[7];
+      c^.a[7] := c^.ssp;
+    end;
+    c^.sr := (old_sr or SR_S) and (not SR_T);
+    c^.sr := (c^.sr and (not SR_IPL)) or Word(level shl 8);
     push32(c, c^.pc);
     push16(c, old_sr);
-    c^.sr := c^.sr or SR_S;
-    c^.sr := c^.sr and (not SR_T);
-    c^.sr := (c^.sr and (not SR_IPL)) or Word(level shl 8);
+    c^.ssp := c^.a[7];
     c^.pc := m68k_read32(c, LongWord(vec) * 4);
     if (c^.m <> nil) and (level = 4) then
       c^.m^.shifter.vbl_pending := 0;
@@ -593,11 +629,11 @@ begin
   size := sz_of(size_code);
   mode := (op shr 3) and 7;
   reg := op and 7;
-  { immediate to CCR (ea=$3C, size bits 00) or SR (size bits 11, privileged) }
+  { immediate to CCR (ea=$3C, size bits 00) or SR (ea=$7C, size bits 01, privileged) }
   if (mode = 7) and (reg = 4) and ((sub = 0) or (sub = 1) or (sub = 5)) then
   begin
     imm := m68k_fetch16(c);
-    if (op and $00C0) = $00C0 then
+    if (op and $00C0) = $0040 then
     begin
       if (c^.sr and SR_S) = 0 then
       begin
@@ -687,7 +723,7 @@ begin
   reg := (op shr 9) and 7;
   mode := (op shr 3) and 7;
   sreg := op and 7;
-  if (op and $00F8) = $00C0 then
+  if (op and $00C0) = $00C0 then
   begin
     e := m68k_decode_ea_pub(c, mode, sreg, 2);
     src := m68k_ea_read(c, @e, 2);
@@ -714,7 +750,7 @@ begin
     m68k_set_nz(c, c^.d[reg] and $FFFF, 2);
     Exit;
   end;
-  if ((op and $0130) = $0100) or ((op and $0138) = $0108) then
+  if (op and $F1F0) = $8100 then
   begin
     { SBCD }
     if mode = 0 then
@@ -894,7 +930,9 @@ begin
   reg := (op shr 9) and 7;
   mode := (op shr 3) and 7;
   sreg := op and 7;
-  if ((op and $FF00) = $C100) and ((op and $0100) <> 0) and ((op and $00C0) <> $00C0) then
+  { EXG: 0xC1xx with bit8=1 and register-direct EA only (mode 0/1);
+    otherwise 0xC1xx with memory EA is AND.L reg->mem, not EXG }
+  if ((op and $FF00) = $C100) and ((op and $0100) <> 0) and (mode <= 1) then
   begin
     kind := (op shr 3) and $1F;
     case kind of
@@ -906,7 +944,7 @@ begin
     end;
     Exit;
   end;
-  if ((op and $0130) = $0100) or ((op and $0138) = $0108) then
+  if (op and $F1F0) = $C100 then
   begin
     { ABCD }
     a := c^.d[sreg] and $FF;
@@ -931,7 +969,7 @@ begin
     m68k_set_flag(c, SR_Z, (res = 0) and m68k_get_flag(c, SR_Z));
     Exit;
   end;
-  if (op and $00F8) = $00C0 then
+  if (op and $00C0) = $00C0 then
   begin
     e := m68k_decode_ea_pub(c, mode, sreg, 2);
     s := m68k_ea_read(c, @e, 2);
@@ -1308,17 +1346,15 @@ begin
     Exit;
   end;
   case op and $FFF8 of
-    $4E50: begin { LINK An,#d }
+    $4E50: begin { LINK An,#d (not privileged on 68000) }
       d := SmallInt(m68k_fetch16(c));
-      if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
       sp := c^.a[7];
       m68k_write32(c, sp - 4, c^.a[reg]);
       c^.a[reg] := sp - 4;
       c^.a[7] := sp - 4 + LongWord(d);
       Exit;
     end;
-    $4E58: begin { UNLK An }
-      if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
+    $4E58: begin { UNLK An (not privileged on 68000) }
       c^.a[7] := c^.a[reg];
       c^.a[reg] := m68k_read32(c, c^.a[7]);
       Inc(c^.a[7], 4);
@@ -1350,8 +1386,9 @@ begin
       sp := c^.a[7];
       nsr := m68k_read16(c, sp); Inc(sp, 2);
       npc := m68k_read32(c, sp); Inc(sp, 4);
-      c^.a[7] := sp; c^.ssp := sp;
+      c^.ssp := sp;
       c^.sr := Word(nsr);
+      if (c^.sr and SR_S) <> 0 then c^.a[7] := sp else c^.a[7] := c^.usp;
       c^.pc := npc;
       Exit;
     end;
@@ -1382,6 +1419,13 @@ begin
     m68k_ea_write(c, @e, c^.sr, 2);
     Exit;
   end;
+  { $42C0 (MOVE from CCR) is 68010+ only: illegal on a real 68000.
+    EmuTOS's CPU detect relies on this trap ($59E longframe). }
+  if (op and $FFC0) = $42C0 then
+  begin
+    m68k_raise_exception(c, 4);
+    Exit;
+  end;
   if (op and $FFC0) = $44C0 then
   begin
     if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
@@ -1395,11 +1439,6 @@ begin
     if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
     e := m68k_decode_ea_pub(c, mode, reg, 2);
     c^.sr := m68k_ea_read(c, @e, 2);
-    Exit;
-  end;
-  if (op and $FFC0) = $42C0 then
-  begin
-    m68k_raise_exception(c, 4);
     Exit;
   end;
   { NBCD }
@@ -1456,36 +1495,53 @@ begin
     if mode <> 0 then
     begin
       { MOVEM }
+      { mask word (same both directions): bit 0 = D0 .. bit 7 = D7, bit 8 = A0 ..
+        bit 15 = A7. Non-predecrement: D0 (bit 0) at lowest address upward.
+        Predecrement: address order reversed (A7 at highest, D0 at lowest). }
       dir := (op shr 10) and 1;
       if (op and $40) <> 0 then size := 4 else size := 2;
       mask := m68k_fetch16(c);
-      if (dir = 0) and (mode = 4) then
+      if mode = 4 then
       begin
-        for i := 0 to 15 do
+        { predecrement reverses the mask: bit 15 = D0 .. bit 0 = A7, with
+          A7 (bit 0) at the highest address and D0 (bit 15) at the lowest }
+        for b := 0 to 15 do
         begin
-          if (mask and Word(1 shl i)) = 0 then Continue;
+          if (mask and Word(1 shl b)) = 0 then Continue;
           Dec(c^.a[reg], LongWord(size));
-          j := 15 - i;
-          if j < 8 then v32 := c^.d[j] else v32 := c^.a[j - 8];
-          if size = 2 then m68k_write16(c, c^.a[reg], Word(v32))
-          else m68k_write32(c, c^.a[reg], v32);
+          j := 15 - b;
+          if dir = 0 then
+          begin
+            if j < 8 then v32 := c^.d[j] else v32 := c^.a[j - 8];
+            if size = 2 then m68k_write16(c, c^.a[reg], Word(v32))
+            else m68k_write32(c, c^.a[reg], v32);
+          end
+          else
+          begin
+            if size = 2 then
+            begin
+              v32 := m68k_read16(c, c^.a[reg]);
+              v32 := LongWord(Int32(SmallInt(v32 and $FFFF)));
+            end
+            else
+              v32 := m68k_read32(c, c^.a[reg]);
+            if j < 8 then c^.d[j] := v32 else c^.a[j - 8] := v32;
+          end;
         end;
         Exit;
       end;
       addr := c^.a[reg];
-      if (mode <> 3) and (mode <> 4) then
+      if mode <> 3 then
       begin
         e := m68k_decode_ea_pub(c, mode, reg, size);
         addr := e.addr;
       end;
-      { mask bit 15 = D0 .. bit 8 = D7, bit 7 = A0 .. bit 0 = A7: register r = 15 - b }
       if dir = 0 then
       begin
-        for b := 15 downto 0 do
+        for b := 0 to 15 do
         begin
           if (mask and Word(1 shl b)) = 0 then Continue;
-          j := 15 - b;
-          if j < 8 then v32 := c^.d[j] else v32 := c^.a[j - 8];
+          if b < 8 then v32 := c^.d[b] else v32 := c^.a[b - 8];
           if size = 2 then m68k_write16(c, addr, Word(v32))
           else m68k_write32(c, addr, v32);
           Inc(addr, LongWord(size));
@@ -1494,7 +1550,7 @@ begin
       end
       else
       begin
-        for b := 15 downto 0 do
+        for b := 0 to 15 do
         begin
           if (mask and Word(1 shl b)) = 0 then Continue;
           if size = 2 then
@@ -1505,8 +1561,7 @@ begin
           else
             v32 := m68k_read32(c, addr);
           Inc(addr, LongWord(size));
-          j := 15 - b;
-          if j < 8 then c^.d[j] := v32 else c^.a[j - 8] := v32;
+          if b < 8 then c^.d[b] := v32 else c^.a[b - 8] := v32;
         end;
         if mode = 3 then c^.a[reg] := addr;
       end;

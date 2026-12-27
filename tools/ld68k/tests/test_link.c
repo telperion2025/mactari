@@ -65,13 +65,13 @@ int main(void) {
     for (int i = 0; i < 3; i++) machine_run_frame(m);
 
     /* fill_screen (external jsr from mod_main, code in mod_video) ran */
-    CHECK(bus_read32(m, 0x10000) == 0x11111111);
-    CHECK(bus_read32(m, 0x10000 + 24 * 160) == 0x11111111);
+    CHECK(bus_read32(m, 0x10000) == 0xFFFFFFFF);
+    CHECK(bus_read32(m, 0x10000 + 24 * 160) == 0xFFFFFFFF);
     CHECK(bus_read32(m, 0x10000 + 25 * 160) == 0);
 
     /* set_palette ran */
     CHECK(m->shifter.palette[0] == 0x000F);
-    CHECK(m->shifter.palette[1] == 0x0F00);
+    CHECK(m->shifter.palette[15] == 0x0F00);
     CHECK(m->shifter.base == 0x10000);
 
     /* move.l #msg,$4000 stored the linked data address; data section

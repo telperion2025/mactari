@@ -28,6 +28,7 @@ begin
   FillChar(k^, SizeOf(k^), 0);
   k^.ctrl := $16;
   k^.status := $02;
+  mfp_set_gpip(m, 4, 0); { ACIA interrupt line released }
   k^.abs_max_x := 319; k^.abs_max_y := 199;
 end;
 
@@ -44,6 +45,7 @@ begin
   k^.status := k^.status or $01;
   if (k^.ctrl and $80) <> 0 then
   begin
+    k^.status := k^.status or $80; { IRQ }
     k^.irq := 1;
     mfp_set_gpip(m, 4, 1);
   end;
@@ -126,7 +128,7 @@ var
   i: Integer;
 begin
   k := @m^.ikbd;
-  if a = $FFFC00 then Exit(k^.ctrl);
+  if a = $FFFC00 then Exit(k^.status);
   if a = $FFFC02 then
   begin
     b := $FF;
@@ -138,7 +140,7 @@ begin
       Dec(k^.rx_n);
       if k^.rx_n = 0 then
       begin
-        k^.status := k^.status and (not $01);
+        k^.status := k^.status and (not $81);
         k^.irq := 0;
         mfp_set_gpip(m, 4, 0);
       end;

@@ -37,6 +37,8 @@ begin
   machine_run(m, 802105);
   Check(m^.cycles >= 802105, 'cycles');
   Check((mfp_read(m, $FF8900 + MFP_VR) and $F0) = $40, 'VR');
+  { GPIP idle: bit7=1, bit0=0 selects a color monitor in EmuTOS monitor detect }
+  Check((mfp_read(m, $FFFA00 + MFP_GPIP) and $81) = $80, 'gpip color');
   machine_destroy(m);
 
   if failures = 0 then WriteLn('test_mfp: ALL PASS');

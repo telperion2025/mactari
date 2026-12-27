@@ -12,6 +12,7 @@ uint8_t bus_read8(Machine *m, uint32_t a) {
     if (a >= 0xFA0000 && a < 0xFC0000) return 0xFF; /* cartridge: none */
     /* I/O page */
     if (a >= 0xFF8000) return io_read8(m, a);
+    m->bus_fault_addr = a; /* unmapped: bus error on real hardware */
     return 0xFF;
 }
 
@@ -25,7 +26,7 @@ uint16_t bus_read16(Machine *m, uint32_t a) {
         return (uint16_t)((m->rom[o] << 8) | m->rom[o + 1]);
     }
     if (a >= 0xFF8000) return io_read16(m, a);
-    /* odd/unaligned fallback */
+    /* odd/unaligned fallback (also covers unmapped: read8 flags the fault) */
     return (uint16_t)((bus_read8(m, a) << 8) | bus_read8(m, a + 1));
 }
 
@@ -38,7 +39,9 @@ void bus_write8(Machine *m, uint32_t a, uint8_t v) {
     if (a < 8) m->low_rom_overlay = 0; /* first write to low RAM kills the ROM overlay */
     if (a < m->ram_size) { m->ram[a] = v; return; }
     if (a >= 0xFF8000) { io_write8(m, a, v); return; }
-    /* ROM/cartridge: ignore */
+    if (m->rom_loaded && a >= m->rom_base && a < m->rom_base + m->rom_size) return; /* ROM: ignore */
+    if (a >= 0xFA0000 && a < 0xFC0000) return; /* cartridge: ignore */
+    m->bus_fault_addr = a; /* unmapped: bus error on real hardware */
 }
 
 void bus_write16(Machine *m, uint32_t a, uint16_t v) {
@@ -46,6 +49,9 @@ void bus_write16(Machine *m, uint32_t a, uint16_t v) {
     if (a < 8) m->low_rom_overlay = 0;
     if (a < m->ram_size - 1) { m->ram[a] = v >> 8; m->ram[a + 1] = v & 0xFF; return; }
     if (a >= 0xFF8000) { io_write16(m, a, v); return; }
+    if (m->rom_loaded && a >= m->rom_base && a < m->rom_base + m->rom_size) return; /* ROM: ignore */
+    if (a >= 0xFA0000 && a < 0xFC0000) return; /* cartridge: ignore */
+    m->bus_fault_addr = a; /* unmapped: bus error on real hardware */
 }
 
 void bus_write32(Machine *m, uint32_t a, uint32_t v) {

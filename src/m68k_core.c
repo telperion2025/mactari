@@ -1,3 +1,4 @@
+#include <stdio.h>
 /* m68k_core.c — 68000 state, exceptions, main step, EA decode, flags */
 #include "machine.h"
 #include <string.h>
@@ -6,12 +7,22 @@
 /* ---------- bus wrappers with cycle counting ---------- */
 static void add_cycles(M68k *c, int n) { c->cycles += n; if (c->m) c->m->cycles += n; }
 
-uint8_t m68k_read8(M68k *c, uint32_t a)  { add_cycles(c, 4); return bus_read8(c->m, a); }
-uint16_t m68k_read16(M68k *c, uint32_t a) { add_cycles(c, 4); return bus_read16(c->m, a & ~1u); }
-uint32_t m68k_read32(M68k *c, uint32_t a) { add_cycles(c, 8); uint32_t h = bus_read16(c->m, a & ~1u); uint32_t l = bus_read16(c->m, (a & ~1u) + 2); return (h << 16) | l; }
-void m68k_write8 (M68k *c, uint32_t a, uint8_t v)  { add_cycles(c, 4); bus_write8(c->m, a, v); }
-void m68k_write16(M68k *c, uint32_t a, uint16_t v){ add_cycles(c, 4); bus_write16(c->m, a & ~1u, v); }
-void m68k_write32(M68k *c, uint32_t a, uint32_t v){ add_cycles(c, 8); bus_write16(c->m, a & ~1u, (uint16_t)(v >> 16)); bus_write16(c->m, (a & ~1u) + 2, (uint16_t)v); }
+/* Raise a vector-2 bus error if the last bus access hit unmapped memory. */
+static void check_bus_fault(M68k *c) {
+    if (c->m->bus_fault_addr && !c->m->bus_fault_guard) {
+        c->m->bus_fault_addr = 0;
+        c->m->bus_fault_guard = 1;
+        m68k_raise_exception(c, 2);
+        c->m->bus_fault_guard = 0;
+    }
+}
+
+uint8_t m68k_read8(M68k *c, uint32_t a)  { add_cycles(c, 4); c->m->bus_fault_addr = 0; uint8_t v = bus_read8(c->m, a); check_bus_fault(c); return v; }
+uint16_t m68k_read16(M68k *c, uint32_t a) { add_cycles(c, 4); c->m->bus_fault_addr = 0; uint16_t v = bus_read16(c->m, a & ~1u); check_bus_fault(c); return v; }
+uint32_t m68k_read32(M68k *c, uint32_t a) { add_cycles(c, 8); c->m->bus_fault_addr = 0; uint32_t h = bus_read16(c->m, a & ~1u); uint32_t l = bus_read16(c->m, (a & ~1u) + 2); check_bus_fault(c); return (h << 16) | l; }
+void m68k_write8 (M68k *c, uint32_t a, uint8_t v)  { add_cycles(c, 4); c->m->bus_fault_addr = 0; bus_write8(c->m, a, v); check_bus_fault(c); }
+void m68k_write16(M68k *c, uint32_t a, uint16_t v){ add_cycles(c, 4); c->m->bus_fault_addr = 0; bus_write16(c->m, a & ~1u, v); check_bus_fault(c); }
+void m68k_write32(M68k *c, uint32_t a, uint32_t v){ add_cycles(c, 8); c->m->bus_fault_addr = 0; bus_write16(c->m, a & ~1u, (uint16_t)(v >> 16)); bus_write16(c->m, (a & ~1u) + 2, (uint16_t)v); check_bus_fault(c); }
 
 uint16_t m68k_fetch16(M68k *c) { uint16_t v = m68k_read16(c, c->pc); c->pc += 2; return v; }
 uint32_t m68k_fetch32(M68k *c) { uint32_t v = m68k_read32(c, c->pc); c->pc += 4; return v; }
@@ -102,13 +113,15 @@ void m68k_push32_pub(M68k *c, uint32_t v) { push32(c, v); } /* used by ops needi
 
 void m68k_raise_exception(M68k *c, int vec) {
     uint16_t old_sr = c->sr;
+    /* switch to supervisor mode first: the exception frame always goes on
+       the supervisor stack, even when the interrupted code was in user mode */
+    if (!(old_sr & SR_S)) { c->usp = c->a[7]; c->a[7] = c->ssp; }
+    c->sr = (old_sr | SR_S) & ~SR_T;
+    if (vec >= 24 && vec <= 31) c->sr = (c->sr & ~SR_IPL) | ((uint16_t)(vec - 24) << 8);
     /* 68000 exception frame: 32-bit PC then 16-bit SR (SR ends up at sp) */
     push32(c, c->pc);
     push16(c, old_sr);
-    c->sr |= SR_S;
-    c->sr &= ~SR_T;
-    c->sr = (c->sr & ~SR_IPL) | (vec >= 24 && vec <= 31 ? (uint16_t)(vec - 24) << 8 : 0) | (c->sr & SR_IPL);
-    if (vec >= 24 && vec <= 31) c->sr = (c->sr & ~SR_IPL) | ((uint16_t)(vec - 24) << 8);
+    c->ssp = c->a[7];
     uint32_t vaddr = (uint32_t)vec * 4;
     c->pc = m68k_read32(c, vaddr);
 }
@@ -150,11 +163,12 @@ int m68k_step(M68k *c) {
         } else vec = 24 + level;
         uint16_t old_sr = c->sr;
         c->stopped = 0; /* taking an interrupt exits STOP */
+        if (!(old_sr & SR_S)) { c->usp = c->a[7]; c->a[7] = c->ssp; }
+        c->sr = (old_sr | SR_S) & ~SR_T;
+        c->sr = (c->sr & ~SR_IPL) | ((uint16_t)level << 8);
         push32(c, c->pc); /* frame: 32-bit PC + 16-bit SR, matching RTE */
         push16(c, old_sr);
-        c->sr |= SR_S;
-        c->sr &= ~SR_T;
-        c->sr = (c->sr & ~SR_IPL) | ((uint16_t)level << 8);
+        c->ssp = c->a[7];
         c->pc = m68k_read32(c, (uint32_t)vec * 4);
         /* device lines that are level-triggered pulses clear on acknowledge */
         if (c->m && level == 4) c->m->shifter.vbl_pending = 0;

@@ -47,10 +47,10 @@ begin
   Check(fdc_open_image(m, 0, path) = 0, 'open image');
 
   fd := @m^.fdc;
-  fdc_write(m, $FF8609, 1 shl 3); fdc_write(m, $FF8606, 0);
-  fdc_write(m, $FF8609, 2 shl 3); fdc_write(m, $FF8606, 1);
+  fdc_write(m, $FF8606, $82); fdc_write(m, $FF8606, 0);
+  fdc_write(m, $FF8606, $84); fdc_write(m, $FF8606, 1);
   fd^.dma_addr := $4000;
-  fdc_write(m, $FF8609, 0);
+  fdc_write(m, $FF8606, $80);
   fdc_write(m, $FF8606, $80);
   machine_run(m, 100000);
   Check(bus_read8(m, $4000) = $5A, 'byte0');

@@ -1,18 +1,19 @@
-/* mfp.c — Motorola 68901 Multi-Function Peripheral */
+/* mfp.c — Motorola 68901 Multi-Function Peripheral (real register map, base 0xFFFA00) */
 #include "machine.h"
 #include <string.h>
 
 /* MFP clock 2.4576 MHz vs CPU 8.02105 MHz (PAL) */
 #define MFP_CYCLES_PER_CPU (2.4576 / 8.02105)
 
-/* vector = base + source (I0..I15 map directly) */
+/* vector = (VR & 0xF0) + channel; channels 8..15 = GPIP0..7 (IPRA bit ch-8),
+   channels 0..7 = IPRB bit ch (7=Timer A, 6=Timer B, 5=Timer C, 4=Timer D, ...) */
 
 void mfp_reset(Machine *m) {
     Mfp *f = &m->mfp;
     memset(f, 0, sizeof *f);
     f->reg[MFP_VR] = 0x40;
     f->irq_line = 0;
-    f->gpireg = 0xFF; /* inputs idle high (active low lines) */
+    f->gpireg = 0xFE; /* inputs idle high; GPIP7=1, GPIP0=0 selects color monitor (bit0 would flip the sign in EmuTOS monitor detect) */
     m68k_set_ipl(&m->cpu, 0);
 }
 
@@ -28,23 +29,17 @@ static void mfp_update_irq(Machine *m) {
 
 static void mfp_set_pending(Machine *m, int source, int on) {
     Mfp *f = &m->mfp;
-    if (source >= 8) {
-        int bit = 7 - (source - 8);
-        if (on) f->reg[MFP_IPRA] |= (1 << bit); else f->reg[MFP_IPRA] &= ~(1 << bit);
-        if (on) f->reg[MFP_IPRB] &= 0; /* no-op */
-        (void)0;
-    } else {
-        int bit = 7 - source;
-        if (on) f->reg[MFP_IPRB] |= (1 << bit); else f->reg[MFP_IPRB] &= ~(1 << bit);
-    }
-    /* IPR is read-only-ish (cleared on IACK); keep simple */
+    int bit = (source >= 8) ? (source - 8) : source;
+    uint8_t *ipr = (source >= 8) ? &f->reg[MFP_IPRA] : &f->reg[MFP_IPRB];
+    if (on) *ipr |= (1 << bit); else *ipr &= ~(1 << bit);
     mfp_update_irq(m);
 }
 
 uint8_t mfp_read(Machine *m, uint32_t a) {
     Mfp *f = &m->mfp;
-    int idx = (a - 0xFF8900) & 0x3F;
+    int idx = a & 0x3F;
     switch (idx) {
+        case MFP_GPIP: return f->gpireg;
         case MFP_TADR: return (uint8_t)(f->tcount[0] & 0xFF);
         case MFP_TBDR: return (uint8_t)(f->tcount[1] & 0xFF);
         case MFP_TCDR: return (uint8_t)(f->tcount[2] & 0xFF);
@@ -55,16 +50,16 @@ uint8_t mfp_read(Machine *m, uint32_t a) {
 
 void mfp_write(Machine *m, uint32_t a, uint8_t v) {
     Mfp *f = &m->mfp;
-    int idx = (a - 0xFF8900) & 0x3F;
+    int idx = a & 0x3F;
     switch (idx) {
         case MFP_TADR: f->tdr[0] = (f->tdr[0] & 0xFF00) | v; f->tcount[0] = f->tdr[0]; return;
-        case 0x22: f->tdr[0] = (f->tdr[0] & 0xFF) | (v << 8); return;
+        case 0x20: f->tdr[0] = (f->tdr[0] & 0xFF) | (v << 8); return;
         case MFP_TBDR: f->tdr[1] = (f->tdr[1] & 0xFF00) | v; f->tcount[1] = f->tdr[1]; return;
-        case 0x24: f->tdr[1] = (f->tdr[1] & 0xFF) | (v << 8); return;
+        case 0x22: f->tdr[1] = (f->tdr[1] & 0xFF) | (v << 8); return;
         case MFP_TCDR: f->tdr[2] = (f->tdr[2] & 0xFF00) | v; f->tcount[2] = f->tdr[2]; return;
-        case 0x26: f->tdr[2] = (f->tdr[2] & 0xFF) | (v << 8); return;
+        case 0x24: f->tdr[2] = (f->tdr[2] & 0xFF) | (v << 8); return;
         case MFP_TDDR: f->tdr[3] = (f->tdr[3] & 0xFF00) | v; f->tcount[3] = f->tdr[3]; return;
-        case 0x28: f->tdr[3] = (f->tdr[3] & 0xFF) | (v << 8); return;
+        case 0x26: f->tdr[3] = (f->tdr[3] & 0xFF) | (v << 8); return;
         /* in-service clear (software EOI) */
         case MFP_ISRA: f->reg[MFP_ISRA] &= ~v; return;
         case MFP_ISRB: f->reg[MFP_ISRB] &= ~v; mfp_update_irq(m); return;
@@ -75,21 +70,18 @@ void mfp_write(Machine *m, uint32_t a, uint8_t v) {
 /* external GPIP line: bit 3 = blitter done, bit 4 = ACIA, bit 5 = FDC/HDC (active low) */
 void mfp_set_gpip(Machine *m, int bit, int level) {
     Mfp *f = &m->mfp;
-    int source = (bit == 3) ? 3 : (bit == 4) ? 6 : (bit == 5) ? 7 : bit;
-    /* lines are active-low on hardware; level here: 1 = asserted(low), 0 = released */
-    int aer_bit = (f->reg[MFP_AER] >> source) & 1; /* 1 = level-sensitive? AER: 1=level? actually 0=edge 1=level */
-    int old = (f->gpireg >> bit) & 1;
+    int source = 8 + bit; /* GPIPn -> channel 8+n */
+    int aer_bit = (f->reg[MFP_AER] >> bit) & 1; /* 0 = edge-triggered, 1 = level */
     if (level) f->gpireg &= ~(1 << bit); else f->gpireg |= (1 << bit);
-    int asserted = !level; /* active low */
-    (void)old; (void)aer_bit;
+    int asserted = level; /* active-low line: driven low = asserted */
     if (asserted) mfp_set_pending(m, source, 1);
     else if (aer_bit) mfp_set_pending(m, source, 0);
 }
 
 static const int prescale_tab[8] = { 0, 4, 10, 16, 50, 64, 100, 200 };
 
-/* timer sources: A=I13, B=I8, C=I5, D=I4 */
-static const int timer_source[4] = { 13, 8, 5, 4 };
+/* timer channels: A=13? no — A=ch7? channels: 7=A, 6=B, 5=C, 4=D */
+static const int timer_source[4] = { 7, 6, 5, 4 };
 
 void mfp_tick(Machine *m) {
     mfp_advance(m, MFP_CYCLES_PER_CPU);
@@ -97,13 +89,14 @@ void mfp_tick(Machine *m) {
 
 /* fractional accumulator lives here */
 static double mfp_acc;
+int mfp_psc[4];
 void mfp_advance(Machine *m, double mfp_cycles) {
     Mfp *f = &m->mfp;
     mfp_acc += mfp_cycles;
     while (mfp_acc >= 1.0) {
         mfp_acc -= 1.0;
         for (int t = 0; t < 4; t++) {
-            /* TCDCR packs timers C (high nibble) and D (low nibble) */
+            /* TCDCR packs timer C (high nibble) and D (low nibble) */
             uint8_t tcr;
             if (t == 0) tcr = f->reg[MFP_TACR];
             else if (t == 1) tcr = f->reg[MFP_TBCR];
@@ -113,9 +106,6 @@ void mfp_advance(Machine *m, double mfp_cycles) {
             int event_mode = (tcr >> 3) & 1;
             if (ps == 0 || event_mode) continue; /* stopped or event-count */
             int div = prescale_tab[ps];
-            /* prescale counter stored in high byte of tdr? use separate array via reg hack: */
-            /* we keep prescale counters in tcount high bits is messy; use static array */
-            extern int mfp_psc[4];
             if (++mfp_psc[t] >= div) {
                 mfp_psc[t] = 0;
                 if (f->tcount[t] > 0) f->tcount[t]--;
@@ -127,7 +117,6 @@ void mfp_advance(Machine *m, double mfp_cycles) {
         }
     }
 }
-int mfp_psc[4];
 
 /* called by CPU iack at level 6 */
 int mfp_iack(Machine *m) {
@@ -136,7 +125,7 @@ int mfp_iack(Machine *m) {
     uint8_t iera = f->reg[MFP_IERA], ierb = f->reg[MFP_IERB];
     uint8_t imra = f->reg[MFP_IMRA], imrb = f->reg[MFP_IMRB];
     for (int src = 15; src >= 0; src--) {
-        int bit = (src >= 8) ? (7 - (src - 8)) : (7 - src);
+        int bit = (src >= 8) ? (src - 8) : src;
         uint8_t ipr = (src >= 8) ? ipra : iprb;
         uint8_t ier = (src >= 8) ? iera : ierb;
         uint8_t imr = (src >= 8) ? imra : imrb;
