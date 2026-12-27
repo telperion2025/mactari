@@ -346,3 +346,11 @@ desktop is not drawn yet; that is the next target.
 All suites pass: `make test`, `make -C pascal integration-pass`,
 `make -C tools/asm68k test integration` (selftest 37/37/0), and C-vs-Pascal
 asm68k parity (vbl_demo, vbl_count, selftest byte-identical).
+
+## 18. Fix ld68k link-test calibration for planar video
+
+The planar decode fix (section 16) changed what `0x11111111` renders as, so
+`tools/ld68k` linked-demo test was miscalibrated (expected packed-nibble index 1).
+`mod_video.s` now fills `$FFFFFFFF` (all planes -> colour index 15) and sets
+palette 15 red; `test_link.c`/`.pas` check `0xFFFFFFFF` and `palette[15]`.
+CI c-tests/pascal-tests green again.

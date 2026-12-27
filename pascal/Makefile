@@ -87,9 +87,7 @@ integration: $(addprefix $(ASM)/tests/,$(ASM_ITEST)) $(LD)/tests/test_link \
 	@echo "== test_emulator_selftest"; (cd $(ASM) && ./tests/test_emulator_selftest) || exit 1
 	@echo "== test_link"; (cd $(LD) && ./tests/test_link) || exit 1
 
-# CI-friendly subset: unit tests plus the emulator integration test that
-# passes (test_emulator_vbl/test_emulator_selftest/test_link fail upstream
-# in the C build too, so `integration` is not used by CI).
+# CI-friendly subset: unit tests plus the emulator/ld68k integration tests.
 integration-pass: test $(ASM)/build/vbl_demo.bin $(ASM)/build/vbl_count.bin $(ASM)/build/selftest.bin $(ASM)/tests/test_emulator $(ASM)/tests/test_emulator_vbl $(ASM)/tests/test_emulator_selftest $(LD)/build/linked_demo.bin $(LD)/build/linked_demo.prg $(LD)/tests/test_link
 	(cd $(ASM) && ./tests/test_emulator)
 	(cd $(ASM) && ./tests/test_emulator_vbl)
