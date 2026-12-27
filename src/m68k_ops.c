@@ -198,7 +198,7 @@ static void op_move_long_word(M68k *c, uint16_t op, int top) { move_generic(c, o
 static void op_or_div_addx(M68k *c, uint16_t op) {
     int reg = (op >> 9) & 7;
     int mode = (op >> 3) & 7, sreg = op & 7;
-    if ((op & 0x00F8) == 0x00C0) { /* DIVU (bit8=0) / DIVS (bit8=1) */
+    if ((op & 0x00C0) == 0x00C0) { /* DIVU (bit8=0) / DIVS (bit8=1): bits 7-6 = 11 */
         Ea e = EA(mode, sreg, 2);
         uint32_t src = m68k_ea_read(c, &e, 2);
         uint32_t d = c->d[reg];
@@ -219,7 +219,7 @@ static void op_or_div_addx(M68k *c, uint16_t op) {
         m68k_set_nz(c, c->d[reg] & 0xFFFF, 2);
         return;
     }
-    if ((op & 0x0130) == 0x0100 || (op & 0x0138) == 0x0108) { /* SBCD */
+    if ((op & 0xF1F0) == 0x8100) { /* SBCD: bits 7-6 must be 00 */
         int dst = reg, srcr = sreg;
         if (mode == 0) {
             uint32_t a = c->d[srcr] & 0xFF, b = c->d[dst] & 0xFF;
@@ -360,7 +360,7 @@ static void op_and_mul_eor(M68k *c, uint16_t op) {
         else m68k_raise_exception(c, 4);
         return;
     }
-    if ((op & 0x0130) == 0x0100 || (op & 0x0138) == 0x0108) { /* ABCD */
+    if ((op & 0xF1F0) == 0xC100) { /* ABCD: bits 7-6 must be 00 (else MULS) */
         uint32_t a = c->d[sreg] & 0xFF, b = c->d[reg] & 0xFF;
         uint32_t x = m68k_get_flag(c, SR_X) ? 1 : 0;
         uint32_t lo = (b & 0xF) + (a & 0xF) + x;
@@ -375,7 +375,7 @@ static void op_and_mul_eor(M68k *c, uint16_t op) {
         m68k_set_flag(c, SR_Z, res == 0 && m68k_get_flag(c, SR_Z));
         return;
     }
-    if ((op & 0x00F8) == 0x00C0) { /* MULU (bit8=0) / MULS (bit8=1) */
+    if ((op & 0x00C0) == 0x00C0) { /* MULU (bit8=0) / MULS (bit8=1): bits 7-6 = 11 */
         Ea e = EA(mode, sreg, 2);
         uint32_t s = m68k_ea_read(c, &e, 2);
         if (op & 0x0100) c->d[reg] = (uint32_t)((int32_t)(int16_t)s * (int32_t)(int16_t)c->d[reg]);
@@ -612,17 +612,15 @@ static void op_misc(M68k *c, uint16_t op) {
     /* system: 0x4E7x / 0x4E5x / 0x4E4x */
     if ((op & 0xFFF0) == 0x4E40) { m68k_raise_exception(c, 32 + (op & 15)); return; } /* TRAP #n */
     switch (op & 0xFFF8) {
-        case 0x4E50: { /* LINK An,#d */
+        case 0x4E50: { /* LINK An,#d (NOT privileged on 68000) */
             int16_t d = (int16_t)m68k_fetch16(c);
             uint32_t sp = c->a[7]; /* LINK: current sp (synced at step start) */
-            if (!(c->sr & SR_S)) { m68k_raise_exception(c, 8); return; }
             m68k_write32(c, sp - 4, c->a[reg]);
             c->a[reg] = sp - 4;
             c->a[7] = sp - 4 + d;
             return;
         }
-        case 0x4E58: { /* UNLK An */
-            if (!(c->sr & SR_S)) { m68k_raise_exception(c, 8); return; }
+        case 0x4E58: { /* UNLK An (NOT privileged on 68000) */
             c->a[7] = c->a[reg];
             c->a[reg] = m68k_read32(c, c->a[7]);
             c->a[7] += 4;
@@ -643,11 +641,13 @@ static void op_misc(M68k *c, uint16_t op) {
         }
         case 0x4E73: { /* RTE */
             if (!is_supervisor(c)) { m68k_raise_exception(c, 8); return; }
-            uint32_t sp = c->a[7];
+            uint32_t sp = c->a[7]; /* supervisor stack */
             uint16_t nsr = m68k_read16(c, sp); sp += 2;
             uint32_t npc = m68k_read32(c, sp); sp += 4;
-            c->a[7] = sp; c->ssp = sp;
+            c->ssp = sp;
             c->sr = nsr;
+            /* A7 follows the NEW mode: supervisor -> popped sp, user -> old USP */
+            if (c->sr & SR_S) c->a[7] = sp; else c->a[7] = c->usp;
             c->pc = npc;
             return;
         }

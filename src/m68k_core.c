@@ -1,3 +1,4 @@
+#include <stdio.h>
 /* m68k_core.c — 68000 state, exceptions, main step, EA decode, flags */
 #include "machine.h"
 #include <string.h>
@@ -112,13 +113,15 @@ void m68k_push32_pub(M68k *c, uint32_t v) { push32(c, v); } /* used by ops needi
 
 void m68k_raise_exception(M68k *c, int vec) {
     uint16_t old_sr = c->sr;
+    /* switch to supervisor mode first: the exception frame always goes on
+       the supervisor stack, even when the interrupted code was in user mode */
+    if (!(old_sr & SR_S)) { c->usp = c->a[7]; c->a[7] = c->ssp; }
+    c->sr = (old_sr | SR_S) & ~SR_T;
+    if (vec >= 24 && vec <= 31) c->sr = (c->sr & ~SR_IPL) | ((uint16_t)(vec - 24) << 8);
     /* 68000 exception frame: 32-bit PC then 16-bit SR (SR ends up at sp) */
     push32(c, c->pc);
     push16(c, old_sr);
-    c->sr |= SR_S;
-    c->sr &= ~SR_T;
-    c->sr = (c->sr & ~SR_IPL) | (vec >= 24 && vec <= 31 ? (uint16_t)(vec - 24) << 8 : 0) | (c->sr & SR_IPL);
-    if (vec >= 24 && vec <= 31) c->sr = (c->sr & ~SR_IPL) | ((uint16_t)(vec - 24) << 8);
+    c->ssp = c->a[7];
     uint32_t vaddr = (uint32_t)vec * 4;
     c->pc = m68k_read32(c, vaddr);
 }
@@ -160,11 +163,12 @@ int m68k_step(M68k *c) {
         } else vec = 24 + level;
         uint16_t old_sr = c->sr;
         c->stopped = 0; /* taking an interrupt exits STOP */
+        if (!(old_sr & SR_S)) { c->usp = c->a[7]; c->a[7] = c->ssp; }
+        c->sr = (old_sr | SR_S) & ~SR_T;
+        c->sr = (c->sr & ~SR_IPL) | ((uint16_t)level << 8);
         push32(c, c->pc); /* frame: 32-bit PC + 16-bit SR, matching RTE */
         push16(c, old_sr);
-        c->sr |= SR_S;
-        c->sr &= ~SR_T;
-        c->sr = (c->sr & ~SR_IPL) | ((uint16_t)level << 8);
+        c->ssp = c->a[7];
         c->pc = m68k_read32(c, (uint32_t)vec * 4);
         /* device lines that are level-triggered pulses clear on acknowledge */
         if (c->m && level == 4) c->m->shifter.vbl_pending = 0;

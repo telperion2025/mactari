@@ -354,3 +354,36 @@ The planar decode fix (section 16) changed what `0x11111111` renders as, so
 `mod_video.s` now fills `$FFFFFFFF` (all planes -> colour index 15) and sets
 palette 15 red; `test_link.c`/`.pas` check `0xFFFFFFFF` and `palette[15]`.
 CI c-tests/pascal-tests green again.
+
+## 19. Exception frame on SSP, MUL/DIV EA masks, ABCD mask, LINK privilege, color-monitor GPIP
+
+Four CPU/hardware bugs blocked the EmuTOS desktop, all mirrored C <-> Pascal:
+
+- **Exception frame must go on the SSP** when entering supervisor mode from
+  user mode (`m68k_core.c`/`st_m68k.pas` `m68k_raise_exception` + interrupt
+  path: save USP, switch A7 to SSP before pushing the frame), and **RTE to
+  user mode restores A7 from USP** (`m68k_ops.c` `$4E73`). Previously the frame
+  clobbered USP, so the AES (a user-mode process) panicked on its first GEMDOS
+  call. Regression: `tests/test_m68k.c` Test 9 / `pascal/tests/test_m68k.pas` t8.
+- **MULU/MULS/DIVU/DIVS EA detection** used mask `0x00F8 == 0x00C0`, which only
+  matched Dn-direct; `MULS.W (abs.l),Dn` (e.g. `$C1F9`) misdecoded as AND.L.
+  Correct mask is bits 7-6 (`0x00C0 == 0x00C0`).
+- **ABCD/SBCD detection** used mask `0x0130`, missing bits 7-6, so
+  `MULS.W D0,D2` (`$C5C0`) decoded as ABCD. ABCD/SBCD require bits 7-6 = 00
+  (`(op & $F1F0) = $C100` / `$8100`).
+- **LINK/UNLK are not privileged** on the 68000; the privilege check raised
+  vector 8 in user mode, killing the AES main (`LINK A6,#-16` at `$E2BEE6`).
+- **MFP GPIP idle value** is now `$FE` (bit7=1, bit0=0) = color monitor. With
+  bit0 set, EmuTOS's monitor detect (`$E0AB0A`, which negates GPIP when bit0 is
+  set) misread the color monitor and warm-reset via `jmp ($46E)` at `$E0AB8A`
+  every ~58 frames. Regression: `tests/test_mfp.c` / `test_mfp.pas` GPIP check.
+
+Boot status: EmuTOS 1.3 now boots with **no panic and no warm-reset**, Timer C
+ticks at 200 Hz, `--key` injection reaches the AES, and the AES process runs its
+event loop (idle STOP) with VBL-driven redraws. The GEM menu bar / icons are
+still not drawn (screen settles to a flat background fill); that is the next
+target.
+
+All suites pass: `make test`, `make -C pascal integration-pass`,
+`make -C tools/asm68k test integration` (selftest 37/37/0), C-vs-Pascal asm68k
+parity (vbl_demo, vbl_count, selftest byte-identical).

@@ -37,7 +37,7 @@ begin
   FillChar(f^, SizeOf(f^), 0);
   f^.reg[MFP_VR] := $40;
   f^.irq_line := 0;
-  f^.gpireg := $FF; { GPIP7 = 1 selects color monitor }
+  f^.gpireg := $FE; { GPIP7=1, GPIP0=0 selects color monitor }
   m^.cpu.ipl := 0;
 end;
 

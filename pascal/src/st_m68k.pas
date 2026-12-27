@@ -271,12 +271,18 @@ var
   vaddr: LongWord;
 begin
   old_sr := c^.sr;
-  push32(c, c^.pc);
-  push16(c, old_sr);
-  c^.sr := c^.sr or SR_S;
-  c^.sr := c^.sr and (not SR_T);
+  { switch to supervisor first: the frame always goes on the supervisor stack }
+  if (old_sr and SR_S) = 0 then
+  begin
+    c^.usp := c^.a[7];
+    c^.a[7] := c^.ssp;
+  end;
+  c^.sr := (old_sr or SR_S) and (not SR_T);
   if (vec >= 24) and (vec <= 31) then
     c^.sr := (c^.sr and (not SR_IPL)) or Word((vec - 24) shl 8);
+  push32(c, c^.pc);
+  push16(c, old_sr);
+  c^.ssp := c^.a[7];
   vaddr := LongWord(vec) * 4;
   c^.pc := m68k_read32(c, vaddr);
 end;
@@ -339,11 +345,16 @@ begin
       vec := 24 + level;
     old_sr := c^.sr;
     c^.stopped := 0;
+    if (old_sr and SR_S) = 0 then
+    begin
+      c^.usp := c^.a[7];
+      c^.a[7] := c^.ssp;
+    end;
+    c^.sr := (old_sr or SR_S) and (not SR_T);
+    c^.sr := (c^.sr and (not SR_IPL)) or Word(level shl 8);
     push32(c, c^.pc);
     push16(c, old_sr);
-    c^.sr := c^.sr or SR_S;
-    c^.sr := c^.sr and (not SR_T);
-    c^.sr := (c^.sr and (not SR_IPL)) or Word(level shl 8);
+    c^.ssp := c^.a[7];
     c^.pc := m68k_read32(c, LongWord(vec) * 4);
     if (c^.m <> nil) and (level = 4) then
       c^.m^.shifter.vbl_pending := 0;
@@ -712,7 +723,7 @@ begin
   reg := (op shr 9) and 7;
   mode := (op shr 3) and 7;
   sreg := op and 7;
-  if (op and $00F8) = $00C0 then
+  if (op and $00C0) = $00C0 then
   begin
     e := m68k_decode_ea_pub(c, mode, sreg, 2);
     src := m68k_ea_read(c, @e, 2);
@@ -739,7 +750,7 @@ begin
     m68k_set_nz(c, c^.d[reg] and $FFFF, 2);
     Exit;
   end;
-  if ((op and $0130) = $0100) or ((op and $0138) = $0108) then
+  if (op and $F1F0) = $8100 then
   begin
     { SBCD }
     if mode = 0 then
@@ -933,7 +944,7 @@ begin
     end;
     Exit;
   end;
-  if ((op and $0130) = $0100) or ((op and $0138) = $0108) then
+  if (op and $F1F0) = $C100 then
   begin
     { ABCD }
     a := c^.d[sreg] and $FF;
@@ -958,7 +969,7 @@ begin
     m68k_set_flag(c, SR_Z, (res = 0) and m68k_get_flag(c, SR_Z));
     Exit;
   end;
-  if (op and $00F8) = $00C0 then
+  if (op and $00C0) = $00C0 then
   begin
     e := m68k_decode_ea_pub(c, mode, sreg, 2);
     s := m68k_ea_read(c, @e, 2);
@@ -1335,17 +1346,15 @@ begin
     Exit;
   end;
   case op and $FFF8 of
-    $4E50: begin { LINK An,#d }
+    $4E50: begin { LINK An,#d (not privileged on 68000) }
       d := SmallInt(m68k_fetch16(c));
-      if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
       sp := c^.a[7];
       m68k_write32(c, sp - 4, c^.a[reg]);
       c^.a[reg] := sp - 4;
       c^.a[7] := sp - 4 + LongWord(d);
       Exit;
     end;
-    $4E58: begin { UNLK An }
-      if not is_supervisor(c) then begin m68k_raise_exception(c, 8); Exit; end;
+    $4E58: begin { UNLK An (not privileged on 68000) }
       c^.a[7] := c^.a[reg];
       c^.a[reg] := m68k_read32(c, c^.a[7]);
       Inc(c^.a[7], 4);
@@ -1377,8 +1386,9 @@ begin
       sp := c^.a[7];
       nsr := m68k_read16(c, sp); Inc(sp, 2);
       npc := m68k_read32(c, sp); Inc(sp, 4);
-      c^.a[7] := sp; c^.ssp := sp;
+      c^.ssp := sp;
       c^.sr := Word(nsr);
+      if (c^.sr and SR_S) <> 0 then c^.a[7] := sp else c^.a[7] := c^.usp;
       c^.pc := npc;
       Exit;
     end;

@@ -13,7 +13,7 @@ void mfp_reset(Machine *m) {
     memset(f, 0, sizeof *f);
     f->reg[MFP_VR] = 0x40;
     f->irq_line = 0;
-    f->gpireg = 0xFF; /* inputs idle high; GPIP7 = 1 selects color monitor */
+    f->gpireg = 0xFE; /* inputs idle high; GPIP7=1, GPIP0=0 selects color monitor (bit0 would flip the sign in EmuTOS monitor detect) */
     m68k_set_ipl(&m->cpu, 0);
 }
 

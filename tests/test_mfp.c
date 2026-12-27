@@ -39,6 +39,10 @@ int main(void) {
     mfp_write(m, 0xFF8900 + MFP_VR, 0x40);
     CHECK((mfp_read(m, 0xFFFA00 + MFP_VR) & 0xF0) == 0x40);
 
+    /* GPIP idle value: bit7=1, bit0=0 selects a color monitor in EmuTOS's
+       monitor detect (bit0 set would negate the byte and force a warm reset) */
+    CHECK((mfp_read(m, 0xFFFA00 + MFP_GPIP) & 0x81) == 0x80);
+
     machine_destroy(m);
     if (failures == 0) printf("test_mfp: ALL PASS\n");
     return failures ? 1 : 0;

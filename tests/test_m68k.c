@@ -183,6 +183,69 @@ int main(void) {
         CHECK((m->cpu.d[0] & 0x2000) != 0);      /* supervisor bit preserved */
         machine_destroy(m);
     }
+    /* Test 9: TRAP from user mode pushes the frame on the SSP (not USP),
+       and RTE back to user mode restores A7 from USP.  Regression: the frame
+       went to USP and RTE clobbered USP, so the AES (user mode) panicked on
+       its first GEMDOS call during EmuTOS boot. */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x027C, 0xDFFF,             /* ANDI.W #$DFFF,SR -> user mode */
+            0x2E7C, 0x0000, 0x6000,     /* MOVE.L #$6000,A7 -> USP = $6000 */
+            0x4E41,                     /* TRAP #1 */
+            0x23CF, 0x0000, 0x4008,     /* MOVE.L A7,$4008 (user A7 = USP) */
+            0x4E75,                     /* RTS */
+        };
+        uint16_t handler[] = {
+            0x23CF, 0x0000, 0x4000,     /* MOVE.L A7,$4000 (supervisor A7 = SSP) */
+            0x4E68,                     /* MOVE USP,A0 */
+            0x23C8, 0x0000, 0x4004,     /* MOVE.L A0,$4004 */
+            0x4E73,                     /* RTE */
+        };
+        load(m, 0x1000, code, 10);
+        load(m, 0x2000, handler, 8);
+        bus_write32(m, 33 * 4, 0x2000); /* TRAP #1 vector */
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 12; i++) m68k_step(&m->cpu);
+        CHECK(bus_read32(m, 0x4000) == 0x7FFA); /* frame pushed on SSP */
+        CHECK(bus_read32(m, 0x4004) == 0x6000); /* USP intact in handler */
+        CHECK(bus_read32(m, 0x4008) == 0x6000); /* A7 = USP after RTE to user */
+        CHECK((m->cpu.sr & 0x2000) == 0);       /* back in user mode */
+        CHECK(m->cpu.usp == 0x6000);
+        machine_destroy(m);
+    }
+    /* Test 10: MULS/MULU/DIVU with non-Dn EA must not decode as AND/OR;
+       ABCD/SBCD must require bits 7-6 == 00 (else MULS Dn,Dn decodes as ABCD);
+       LINK/UNLK are NOT privileged on the 68000. */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x303C, 0x0008,             /* MOVE.W #8,D0 */
+            0x343C, 0x0009,             /* MOVE.W #9,D2 */
+            0xC5C0,                     /* MULS.W D0,D2 -> 72 (was ABCD -> 0x17) */
+            0x23C2, 0x0000, 0x4000,     /* MOVE.L D2,$4000 */
+            0x303C, 0xFFF6,             /* MOVE.W #-10,D0 */
+            0xC1F9, 0x0000, 0x4010,     /* MULS.W ($4010).l,D0 -> -10*3 = -30 */
+            0x23C0, 0x0000, 0x4004,     /* MOVE.L D0,$4004 */
+            0x303C, 0x0040,             /* MOVE.W #$40,D0 */
+            0x323C, 0x0003,             /* MOVE.W #3,D1 */
+            0x80C1,                     /* DIVU.W D1,D0 -> q=0x15 r=1 */
+            0x23C0, 0x0000, 0x4008,     /* MOVE.L D0,$4008 */
+            0x027C, 0xDFFF,             /* ANDI.W #$DFFF,SR -> user mode */
+            0x4E56, 0xFFF0,             /* LINK A6,#-16 (legal in user mode) */
+            0x4E58,                     /* UNLK A6 */
+            0x4E75,                     /* RTS */
+        };
+        load(m, 0x1000, code, 30);
+        bus_write16(m, 0x4010, 3);
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 16; i++) m68k_step(&m->cpu);
+        CHECK(bus_read32(m, 0x4000) == 72);          /* MULS Dn,Dn not ABCD */
+        CHECK((int32_t)bus_read32(m, 0x4004) == -30); /* MULS (abs.l),D0 not AND */
+        CHECK(bus_read32(m, 0x4008) == 0x00010015);   /* DIVU quotient/remainder */
+        CHECK((m->cpu.sr & 0x2000) == 0);             /* LINK/UNLK ok in user mode */
+        machine_destroy(m);
+    }
     if (failures == 0) printf("test_m68k: ALL PASS\n");
     return failures ? 1 : 0;
 }
