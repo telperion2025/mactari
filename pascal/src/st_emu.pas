@@ -36,6 +36,8 @@ var
   rom, bin, ppm, audio: string;
   fl0, fl1, hd: string;
   save_state, load_state: string;
+  serial_tx_path, serial_rx_path: string;
+  serial_loopback: Integer;
   load_addr: LongWord;
   frames, cycles, bench: Int64;
   realtime, scale: Integer;
@@ -47,6 +49,8 @@ var
   frame_count: Integer;
   g_audio: File;
   g_audio_open: Boolean;
+  g_serial_tx: File;
+  g_serial_tx_open: Boolean;
 
 procedure usage(const p: string);
 begin
@@ -55,6 +59,7 @@ begin
     '          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]' + LineEnding +
     '          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]' + LineEnding +
     '          [--save-state FILE] [--load-state FILE]' + LineEnding +
+    '          [--serial-tx FILE] [--serial-rx FILE] [--serial-loopback]' + LineEnding +
     '          [--realtime|--warp] [--scale N]' + LineEnding +
     '          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz' + LineEnding +
     'config file: key=value lines (# comments); keys match long options without "--"' + LineEnding +
@@ -70,6 +75,12 @@ procedure on_audio(m: PMachine; buf: PInt16; n: Integer);
 begin
   if g_audio_open then
     BlockWrite(g_audio, buf^, n * SizeOf(Int16));
+end;
+
+procedure on_serial_tx(m: PMachine; b: Byte);
+begin
+  if g_serial_tx_open then
+    BlockWrite(g_serial_tx, b, 1);
 end;
 
 function parse_num(const s: string): Int64;
@@ -148,6 +159,13 @@ begin
   else if key = 'audio' then audio := val
   else if key = 'save_state' then save_state := val
   else if key = 'load_state' then load_state := val
+  else if key = 'serial_tx' then serial_tx_path := val
+  else if key = 'serial_rx' then serial_rx_path := val
+  else if key = 'serial_loopback' then
+  begin
+    if not parse_bool(val, b) then Exit(False);
+    serial_loopback := b;
+  end
   else if key = 'debug' then
   begin
     if not parse_bool(val, b) then Exit(False);
@@ -323,6 +341,7 @@ begin
   rom := ''; bin := ''; ppm := ''; audio := '';
   fl0 := ''; fl1 := ''; hd := '';
   save_state := ''; load_state := '';
+  serial_tx_path := ''; serial_rx_path := ''; serial_loopback := 0;
   load_addr := 0;
   frames := 5; cycles := 0; bench := 0;
   realtime := 0; scale := 1;
@@ -353,6 +372,9 @@ begin
     else if (arg = '--audio') and (i + 1 <= ParamCount) then begin Inc(i); audio := ParamStr(i); end
     else if (arg = '--save-state') and (i + 1 <= ParamCount) then begin Inc(i); save_state := ParamStr(i); end
     else if (arg = '--load-state') and (i + 1 <= ParamCount) then begin Inc(i); load_state := ParamStr(i); end
+    else if (arg = '--serial-tx') and (i + 1 <= ParamCount) then begin Inc(i); serial_tx_path := ParamStr(i); end
+    else if (arg = '--serial-rx') and (i + 1 <= ParamCount) then begin Inc(i); serial_rx_path := ParamStr(i); end
+    else if arg = '--serial-loopback' then serial_loopback := 1
     else if arg = '--trace' then
     else if arg = '--realtime' then realtime := 1
     else if arg = '--warp' then realtime := 0
@@ -441,6 +463,42 @@ begin
     m^.audio_samples := @on_audio;
   end;
 
+  { RS-232 host bridge: host state, so it applies on the load-state path
+    too (unlike rom/bin/floppy options) }
+  g_serial_tx_open := False;
+  if serial_tx_path <> '' then
+  begin
+    Assign(g_serial_tx, serial_tx_path);
+    {$I-} Reset(g_serial_tx, 1); {$I+}
+    if IOResult <> 0 then
+    begin
+      { does not exist yet: create it }
+      {$I-} Rewrite(g_serial_tx, 1); {$I+}
+      if IOResult <> 0 then
+      begin
+        WriteLn(StdErr, 'st-emu: cannot open serial-tx ', serial_tx_path);
+        Halt(1);
+      end;
+    end
+    else
+      Seek(g_serial_tx, FileSize(g_serial_tx));  { append like C "ab" }
+    g_serial_tx_open := True;
+    m^.serial_tx := @on_serial_tx;
+  end;
+  if serial_rx_path <> '' then
+  begin
+    Assign(m^.serial_rx_file, serial_rx_path);
+    {$I-} Reset(m^.serial_rx_file, 1); {$I+}
+    if IOResult <> 0 then
+    begin
+      WriteLn(StdErr, 'st-emu: cannot open serial-rx ', serial_rx_path);
+      Halt(1);
+    end;
+    m^.serial_rx_open := 1;
+    m^.serial_rx_pos := 0;  { deliver from the start of the file }
+  end;
+  if serial_loopback <> 0 then m^.serial_loopback := 1;
+
   if bench > 0 then
   begin
     bus_write32(m, 0, $8000);
@@ -507,5 +565,7 @@ begin
   end;
   if g_audio_open then
     Close(g_audio);
+  if g_serial_tx_open then
+    Close(g_serial_tx);
   machine_destroy(m);
 end.
