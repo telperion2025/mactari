@@ -294,11 +294,19 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 ## 19. Implementation Status (see `src/`, `tests/`, `README.md`)
 
 The spec is implemented as a C11 emulator core with a headless host. All
-milestones M1–M5 are functionally complete and covered by tests
+milestones M1–M6 are functionally complete and covered by tests
 (`make test`: CPU conformance, MFP 200 Hz timer, Shifter frame timing,
-WD1772+DMA sector I/O against `.ST` images, and an end-to-end integration
-test running a hand-assembled 68000 program that fills video RAM and counts
-VBL interrupts). M6/M7 (real-TOS boot, `.STX`, debugger, GUI) remain open.
+WD1772+DMA sector I/O against `.ST` images, end-to-end integration,
+save states, debugger/disassembler, demo suite with golden hashes, and
+timing verification). M6 added: versioned save states with deterministic
+resume, a scriptable debugger, a demo compatibility suite
+(`tests/golden/compat.txt`), and timing tests (hz_200 = 200 Hz; VBL
+50.05 Hz PAL / 59.81 Hz NTSC — real hardware reaches 59.92 Hz with
+262.5 interlaced lines, a < 0.2% documented deviation of the progressive
+263-line model; NTSC CPU clock 8.05397625 MHz per the real 32.215905 MHz
+master). EmuTOS 1.3 boots to a byte-identical AES desktop on both the C
+and Pascal implementations. M7 (`.STX` copy protection, precise FDC
+timing, GUI) remains open.
 
 ## Appendix A: Clock frequencies (PAL)
 
