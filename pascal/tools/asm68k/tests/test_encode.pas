@@ -177,7 +177,9 @@ begin
   Case_('movem.l all -(sp)', 'movem.l d0-d7/a0-a7,-(sp)' + #10, [$48, $E7, $FF, $FF]);
   Case_('movem.l d0 -(sp)',  'movem.l d0,-(sp)' + #10, [$48, $E7, $80, $00]);
   Case_('movem.l (sp)+ all', 'movem.l (sp)+,d0-d7/a0-a7' + #10, [$4C, $DF, $FF, $FF]);
-  Case_('movem.w d0-d1,(a0)', 'movem.w d0-d1,(a0)' + #10, [$48, $90, $C0, $00]);
+  Case_('movem.w d0-d1,(a0)', 'movem.w d0-d1,(a0)' + #10, [$48, $90, $00, $03]);
+  Case_('movem.l d0-d2/a0,(a0)', 'movem.l d0-d2/a0,(a0)' + #10, [$48, $D0, $01, $07]);
+  Case_('movem.l d0-d2/a0,-(sp)', 'movem.l d0-d2/a0,-(sp)' + #10, [$48, $E7, $E0, $80]);
 
   Case_('btst d0,d1',   'btst d0,d1' + #10, [$01, $01]);
   Case_('bchg d2,d3',   'bchg d2,d3' + #10, [$05, $43]);

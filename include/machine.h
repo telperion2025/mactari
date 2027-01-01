@@ -52,6 +52,7 @@ struct Machine {
     int      rom_loaded;
     int      machine_pal;     /* 1 = PAL 50Hz, 0 = NTSC 60Hz */
     int      low_rom_overlay; /* 1 until first write to 0x000000-0x000007 */
+    uint8_t  st_mmu_config;   /* ST MMU memory config register at 0xFF8001 */
 
     M68k     cpu;
     Shifter  shifter;
@@ -70,6 +71,13 @@ struct Machine {
     void (*audio_samples)(Machine *m, const int16_t *buf, int n);
     FILE *log;
     int trace;
+
+    /* bus error state: set by the bus layer on unmapped access, raised by
+       the CPU at the next instruction boundary (68000 vector 2) */
+    int      bus_error_pending;
+    uint32_t bus_error_addr;
+    int      bus_error_write;
+    int      bus_error_size;
 };
 
 Machine *machine_create(int pal, uint32_t ram_size);

@@ -18,6 +18,7 @@ procedure fdc_write(m: PMachine; a: LongWord; v: Word);
 function  fdc_read(m: PMachine; a: LongWord): Word;
 procedure fdc_tick(m: PMachine);
 procedure fdc_advance(m: PMachine; cpu_cycles: QWord);
+procedure fdc_set_porta(m: PMachine; porta: Byte); { PSG port A: drive/side select }
 function  fdc_open_image(m: PMachine; drive: Integer; const path: string): Integer;
 function  fdc_open_hd(m: PMachine; const path: string): Integer;
 procedure fdc_close(m: PMachine);
@@ -36,7 +37,7 @@ begin
   f^.irq := 0; f^.drq := 0;
   f^.dma_addr := 0; f^.dma_mode := 0; f^.sector_count := 0;
   f^.dma_active := 0; f^.pending_cmd := 0; f^.sector_bytes_left := 0;
-  f^.cur_drive := 0; f^.cur_side := 0;
+  f^.cur_drive := 0; f^.cur_side := 0; f^.selected := 0;
   for i := 0 to 1 do
   begin
     f^.geom_spt[i] := ST_SPT;
@@ -130,6 +131,46 @@ begin
   mfp_set_gpip(m, 5, on_);
 end;
 
+procedure fdc_complete_cmd(m: PMachine); forward;
+
+{ PSG port A (register 14) low bits, active low (see TOS floppy.c
+  convert_drive_and_side): bit0 = side (0 = side 1), bit1 = drive 0
+  select, bit2 = drive 1 select. }
+procedure fdc_set_porta(m: PMachine; porta: Byte);
+var
+  f: PFdc;
+begin
+  f := @m^.fdc;
+  if (porta and $02) = 0 then begin f^.cur_drive := 0; f^.selected := 1; end
+  else if (porta and $04) = 0 then begin f^.cur_drive := 1; f^.selected := 1; end
+  else f^.selected := 0; { no drive selected }
+  if (porta and $01) <> 0 then f^.cur_side := 0 else f^.cur_side := 1;
+end;
+
+{ A stock ST always has the internal drive A: connected; drive B: exists
+  only when media is attached.  A command issued to a drive that is not
+  connected never completes (the TOS floppy driver times it out). }
+function fdc_drive_connected(f: PFdc): Boolean;
+begin
+  if f^.selected = 0 then Exit(False);
+  if f^.cur_drive = 0 then Exit(True);
+  if f^.cur_drive = 1 then Exit(f^.present[1] <> 0);
+  Result := False;
+end;
+
+{ WD1772 type-I status: bit2 = TRACK0 (head over track 0), bit4 = seek
+  error.  Maintain TRACK0 from the head position after each type-I command. }
+procedure fdc_type1_done(m: PMachine);
+var
+  f: PFdc;
+begin
+  f := @m^.fdc;
+  if f^.track = 0 then f^.status := f^.status or $04
+  else f^.status := f^.status and (not $04);
+  f^.status := f^.status and (not $10); { clear seek error }
+  fdc_complete_cmd(m);
+end;
+
 procedure fdc_complete_cmd(m: PMachine);
 var
   f: PFdc;
@@ -187,29 +228,37 @@ begin
   if (cmd and $08) <> 0 then f^.motor := 1;
   case cmd and $F0 of
     $00: begin { restore }
-      f^.track := 0; f^.data := 0;
-      f^.status := f^.status and (not $04);
-      fdc_complete_cmd(m);
+      if fdc_drive_connected(f) then { no drive: never completes }
+      begin
+        f^.track := 0; f^.data := 0;
+        fdc_type1_done(m);
+      end;
     end;
     $10: begin { seek }
-      f^.track := f^.data;
-      fdc_complete_cmd(m);
+      if fdc_drive_connected(f) then
+      begin
+        f^.track := f^.data;
+        fdc_type1_done(m);
+      end;
     end;
     $20, $30, $40, $50, $60, $70: begin { step variants }
-      if (cmd and $10) <> 0 then
+      if fdc_drive_connected(f) then
       begin
-        if (cmd and $20) <> 0 then Inc(f^.track)
-        else if f^.track > 0 then Dec(f^.track);
+        if (cmd and $10) <> 0 then
+        begin
+          if (cmd and $20) <> 0 then Inc(f^.track)
+          else if f^.track > 0 then Dec(f^.track);
+        end;
+        if (cmd and $40) <> 0 then
+        begin
+          if f^.track < 255 then Inc(f^.track);
+        end;
+        if ((cmd and $20) <> 0) and ((cmd and $40) = 0) then
+        begin
+          if f^.track > 0 then Dec(f^.track);
+        end;
+        fdc_type1_done(m);
       end;
-      if (cmd and $40) <> 0 then
-      begin
-        if f^.track < 255 then Inc(f^.track);
-      end;
-      if ((cmd and $20) <> 0) and ((cmd and $40) = 0) then
-      begin
-        if f^.track > 0 then Dec(f^.track);
-      end;
-      fdc_complete_cmd(m);
     end;
     $80, $90: begin { read sector }
       fdc_do_read_sector(m);
@@ -267,28 +316,38 @@ end;
 function fdc_read(m: PMachine; a: LongWord): Word;
 var
   f: PFdc;
-  hdc: Integer;
 begin
   f := @m^.fdc;
-  hdc := (f^.dma_mode shr 7) and 1;
-  if a = $FF8604 then Exit(f^.sector_count);
-  if a = $FF8606 then
-  begin
-    if hdc <> 0 then
-    begin
-      if f^.acsi_buf_len > 0 then Exit(f^.acsi_buf[f^.acsi_buf_pos])
-      else Exit(0);
-    end;
-    case f^.cmd_sel of
-      1: Exit(f^.track);
-      2: Exit(f^.sector);
-      3: Exit(f^.data);
-    else
-      Exit(f^.status);
-    end;
+  case a of
+    $FF8600, $FF8604:
+      begin
+        if (f^.dma_mode and $10) <> 0 then Exit(f^.sector_count);
+        if (f^.dma_mode and $08) <> 0 then
+        begin
+          if f^.acsi_buf_len > 0 then Exit(f^.acsi_buf[f^.acsi_buf_pos])
+          else Exit(0);
+        end;
+        case (f^.dma_mode shr 1) and 3 of
+          0: Exit(Word(f^.status));
+          1: Exit(Word(f^.track));
+          2: Exit(Word(f^.sector));
+        else
+          Exit(Word(f^.data));
+        end;
+      end;
+    $FF8602, $FF8606:
+      begin
+        Result := $0001;
+        if f^.sector_count <> 0 then Result := Result or $0002;
+        if f^.drq <> 0 then Result := Result or $0004;
+        Exit;
+      end;
+    $FF8609: Exit(Word((f^.dma_addr shr 16) and $FF));
+    $FF860B: Exit(Word((f^.dma_addr shr 8) and $FF));
+    $FF860D: Exit(Word(f^.dma_addr and $FF));
+  else
+    Result := $FFFF;
   end;
-  if a = $FF8609 then Exit(f^.dma_mode);
-  Result := $FFFF;
 end;
 
 procedure fdc_write(m: PMachine; a: LongWord; v: Word);
@@ -296,44 +355,51 @@ var
   f: PFdc;
 begin
   f := @m^.fdc;
-  if a = $FF8604 then begin f^.sector_count := v; Exit; end;
-  if a = $FF8606 then
-  begin
-    if (f^.dma_mode and $80) = 0 then
-    begin
-      case f^.cmd_sel of
-        0: if (f^.status and $01) = 0 then fdc_command(m, Byte(v));
-        1: f^.track := v and $FF;
-        2: f^.sector := v and $FF;
-        3: f^.data := v and $FF;
-      end;
-    end
-    else
-    begin
-      if f^.acsi_len < 10 then
+  case a of
+    $FF8602, $FF8606:
       begin
-        f^.acsi_cmd[f^.acsi_len] := v and $FF;
-        Inc(f^.acsi_len);
+        f^.dma_mode := v; { control/select word }
+        Exit;
       end;
-      if f^.acsi_len = 6 then
-        fdc_acsi_exec(m);
+    $FF8600, $FF8604:
+      begin
+        if (f^.dma_mode and $10) <> 0 then begin f^.sector_count := v; Exit; end;
+        if (f^.dma_mode and $08) <> 0 then
+        begin { ACSI command byte }
+          if f^.acsi_len < 10 then
+          begin
+            f^.acsi_cmd[f^.acsi_len] := v and $FF;
+            Inc(f^.acsi_len);
+          end;
+          if f^.acsi_len = 6 then
+            fdc_acsi_exec(m);
+          Exit;
+        end;
+        case (f^.dma_mode shr 1) and 3 of
+          0: { type-IV (force interrupt, 0xD0) is accepted even while
+               busy: it aborts the command in progress }
+            if ((f^.status and $01) = 0) or ((v and $F0) = $D0) then
+              fdc_command(m, Byte(v));
+          1: f^.track := v and $FF;
+          2: f^.sector := v and $FF;
+          3: f^.data := v and $FF;
+        end;
+        Exit;
+      end;
+    $FF8609: begin
+      f^.dma_addr := (f^.dma_addr and $00FFFF) or (LongWord(v and $FF) shl 16);
+      Exit;
     end;
-    Exit;
-  end;
-  if (a = $FF8609) or (a = $FF860B) or (a = $FF860D) then
-  begin
-    if ((v and $100) <> 0) or (a <> $FF8609) then
-    begin
-      if a = $FF8609 then f^.dma_addr := (f^.dma_addr and $00FFFF) or (LongWord(v and $FF) shl 16);
-      if a = $FF860B then f^.dma_addr := (f^.dma_addr and $FF00FF) or (LongWord(v and $FF) shl 8);
-      if a = $FF860D then f^.dma_addr := (f^.dma_addr and $FFFF00) or (v and $FF);
+    $FF860B: begin
+      f^.dma_addr := (f^.dma_addr and $FF00FF) or (LongWord(v and $FF) shl 8);
+      Exit;
     end;
-    if a = $FF8609 then
-    begin
-      f^.dma_mode := v and $1FF;
-      f^.cmd_sel := (v shr 3) and 3;
+    $FF860D: begin
+      f^.dma_addr := (f^.dma_addr and $FFFF00) or (v and $FF);
+      Exit;
     end;
-    Exit;
+  else
+    Exit; { 0xFF860F modectl and pads: ignored }
   end;
 end;
 

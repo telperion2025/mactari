@@ -22,31 +22,67 @@ const
   SR_S   = $2000;
   SR_T   = $8000;
 
-  { MFP register indices (byte offset from 0xFF8900) }
+  { MFP base address on the ST (registers at odd addresses) }
+  MFP_BASE    = $FFFA00;
+
+  { MFP register indices (byte offset from MFP_BASE) }
   MFP_GPIPDDR = $01;
   MFP_AER     = $03;
   MFP_DDR     = $05;
-  MFP_IERA    = $09;
-  MFP_IERB    = $0B;
-  MFP_IPRA    = $0D;
-  MFP_IPRB    = $0F;
-  MFP_ISRA    = $11;
-  MFP_ISRB    = $13;
-  MFP_IMRA    = $15;
-  MFP_IMRB    = $17;
-  MFP_VR      = $19;
-  MFP_TACR    = $1B;
-  MFP_TBCR    = $1D;
-  MFP_TCDCR   = $1F;
-  MFP_TADR    = $21;
-  MFP_TBDR    = $23;
-  MFP_TCDR    = $25;
-  MFP_TDDR    = $27;
-  MFP_SCR     = $29;
-  MFP_UCR     = $2B;
-  MFP_RSR     = $2D;
-  MFP_TSR     = $2F;
-  MFP_UDR     = $31;
+  MFP_IERA    = $07;
+  MFP_IERB    = $09;
+  MFP_IPRA    = $0B;
+  MFP_IPRB    = $0D;
+  MFP_ISRA    = $0F;
+  MFP_ISRB    = $11;
+  MFP_IMRA    = $13;
+  MFP_IMRB    = $15;
+  MFP_VR      = $17;
+  MFP_TACR    = $19;
+  MFP_TBCR    = $1B;
+  MFP_TCDCR   = $1D;
+  MFP_TADR    = $1F;
+  MFP_TBDR    = $21;
+  MFP_TCDR    = $23;
+  MFP_TDDR    = $25;
+  MFP_SCR     = $27;
+  MFP_UCR     = $29;
+  MFP_RSR     = $2B;
+  MFP_TSR     = $2D;
+  MFP_UDR     = $2F;
+
+  { blitter register map (word offsets from BLIT_BASE) }
+  BLIT_BASE        = $FF8A00;
+  BLIT_HALFTONE    = $00;   { 16 words: 0x00-0x1E }
+  BLIT_SRC_X_INC   = $20;
+  BLIT_SRC_Y_INC   = $22;
+  BLIT_SRC_ADDR_HI = $24;
+  BLIT_SRC_ADDR_LO = $26;
+  BLIT_ENDMASK1    = $28;
+  BLIT_ENDMASK2    = $2A;
+  BLIT_ENDMASK3    = $2C;
+  BLIT_DST_X_INC   = $2E;
+  BLIT_DST_Y_INC   = $30;
+  BLIT_DST_ADDR_HI = $32;
+  BLIT_DST_ADDR_LO = $34;
+  BLIT_X_COUNT     = $36;
+  BLIT_Y_COUNT     = $38;
+  BLIT_HOP_OP      = $3A;   { byte 0x3A = HOP, byte 0x3B = OP }
+  BLIT_STATUS_SKEW = $3C;   { byte 0x3C = status, byte 0x3D = skew }
+
+  BLIT_HOP_ALL_ONES   = 0;
+  BLIT_HOP_HALFTONE   = 1;
+  BLIT_HOP_SOURCE     = 2;
+  BLIT_HOP_SRC_AND_HT = 3;
+
+  BLIT_STATUS_BUSY   = $80;
+  BLIT_STATUS_HOG    = $40;
+  BLIT_STATUS_SMUDGE = $20;
+  BLIT_STATUS_LINE   = $0F;
+
+  BLIT_SKEW_FXSR  = $80;
+  BLIT_SKEW_NFSR  = $40;
+  BLIT_SKEW_MASK  = $0F;
 
   IKBD_BUF = 64;
 
@@ -63,6 +99,7 @@ type
     a: array[0..7] of LongWord;   { address registers (a7 = USP/SSP) }
     usp, ssp: LongWord;
     pc: LongWord;
+    insn_pc: LongWord;            { PC of the instruction currently executing }
     sr: Word;
     stopped: Integer;             { STOP state }
     halted: Integer;              { double bus fault }
@@ -137,11 +174,15 @@ type
   end;
 
   Blitter = record
-    reg: array[0..31] of Word;
     halftone: array[0..15] of Word;
-    busy: Integer;
-    done_cycle: QWord;
-    cycles_left: LongWord;
+    src_x_incr, src_y_incr: SmallInt;
+    src_addr: LongWord;                 { 24-bit }
+    endmask_1, endmask_2, endmask_3: Word;
+    dst_x_incr, dst_y_incr: SmallInt;
+    dst_addr: LongWord;                 { 24-bit }
+    x_count, y_count: Word;
+    hop, op, status, skew: Byte;
+    done_pulse: Integer;                { deferred GPIP3 done interrupt }
   end;
 
   Fdc = record
@@ -155,6 +196,7 @@ type
     present: array[0..1] of Integer;
     cur_drive: Integer;
     cur_side: Integer;
+    selected: Integer;      { a drive is currently selected via PSG port A }
     track_pos: array[0..1] of Int64;
     geom_spt: array[0..1] of Integer;
     geom_heads: array[0..1] of Integer;
@@ -194,6 +236,7 @@ type
     rom_loaded: Integer;
     machine_pal: Integer;
     low_rom_overlay: Integer;
+    st_mmu_config: Byte;   { ST MMU memory config register at 0xFF8001 }
 
     cpu: M68k;
     shifter: Shifter;
@@ -210,6 +253,13 @@ type
     audio_samples: TAudioFn;
     log: Text;
     trace: Integer;
+
+    { bus error state: set by the bus layer on unmapped access, raised by
+      the CPU at the next instruction boundary (68000 vector 2) }
+    bus_error_pending: Integer;
+    bus_error_addr: LongWord;
+    bus_error_write: Integer;
+    bus_error_size: Integer;
   end;
 
   { effective address decode result (m68k) }

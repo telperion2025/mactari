@@ -17,6 +17,7 @@ typedef struct Fdc {
     int   present[2];
     int   cur_drive;
     int   cur_side;
+    int   selected;      /* a drive is currently selected via PSG port A */
     long  track_pos[2]; /* byte offset of track 0 per side */
     int   geom_spt[2];  /* sectors per track */
     int   geom_heads[2];
@@ -49,6 +50,7 @@ void fdc_write(struct Machine *m, uint32_t a, uint16_t v);
 uint16_t fdc_read(struct Machine *m, uint32_t a);
 void fdc_tick(struct Machine *m);
 void fdc_advance(struct Machine *m, uint64_t cpu_cycles); /* bulk */
+void fdc_set_porta(struct Machine *m, uint8_t porta); /* PSG port A: drive/side select */
 int  fdc_open_image(struct Machine *m, int drive, const char *path);
 int  fdc_open_hd(struct Machine *m, const char *path);
 void fdc_close(struct Machine *m);

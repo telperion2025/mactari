@@ -1100,7 +1100,7 @@ begin
         Exit(-1);
       end;
       for r := r1 to r2 do
-        mask := mask or Word(1 shl (15 - (r + Ord(is_addr) * 8)));
+        mask := mask or Word(1 shl (r + Ord(is_addr) * 8));
     end
     else
     begin
@@ -1109,7 +1109,7 @@ begin
         asm_error(a, 'movem: bad register ''' + item + '''');
         Exit(-1);
       end;
-      mask := mask or Word(1 shl (15 - (r1 + Ord(is_addr) * 8)));
+      mask := mask or Word(1 shl (r1 + Ord(is_addr) * 8));
     end;
   end;
   if mask = 0 then
@@ -1131,8 +1131,9 @@ function enc_movem(a: PAsmState; const suf: string; const ops: array of string; 
 var
   size, dr: Integer;
   list_s, ea_s: string;
-  mask: Word;
+  mask, rev: Word;
   ea: TEA;
+  b: Integer;
 begin
   if nops <> 2 then begin asm_error(a, 'movem expects reglist,<ea> or <ea>,reglist'); Exit(-1); end;
   size := size_from_suffix(a, suf, True);
@@ -1157,6 +1158,14 @@ begin
   end;
   out16(a, Word($4880 or (dr shl 10) or (Ord(size = 4) shl 6) or (ea.mode shl 3) or ea.reg));
   ea_emit(a, @ea, size);
+  if ea.mode = 4 then
+  begin
+    rev := 0;
+    for b := 0 to 15 do
+      if (mask and Word(1 shl b)) <> 0 then
+        rev := rev or Word(1 shl (15 - b));
+    mask := rev;
+  end;
   out16(a, mask);
   Result := 0;
 end;

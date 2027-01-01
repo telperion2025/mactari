@@ -86,31 +86,72 @@ int m68k_check_cc(M68k *c, int cc) {
 }
 
 /* ---------- exceptions ---------- */
+/* a[7] is the live stack pointer within a step (synced from/to usp/ssp at
+   step boundaries by sync_a7_in/sync_a7_out), so pushes always use a[7]. */
 static void push16(M68k *c, uint16_t v) {
-    uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
-    sp -= 2;
-    if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
-    m68k_write16(c, sp, v);
+    c->a[7] -= 2;
+    m68k_write16(c, c->a[7], v);
 }
 static void push32(M68k *c, uint32_t v) {
-    uint32_t sp = (c->sr & SR_S) ? c->a[7] : c->usp;
-    sp -= 4;
-    if (c->sr & SR_S) c->a[7] = sp; else c->usp = sp;
-    m68k_write32(c, sp, v);
+    c->a[7] -= 4;
+    m68k_write32(c, c->a[7], v);
 }
 void m68k_push32_pub(M68k *c, uint32_t v) { push32(c, v); } /* used by ops needing 32-bit push */
 
+/* 68000: exception frames are always pushed on the supervisor stack.
+   If the CPU was in user mode, switch SR and a7 to the SSP first (the USP
+   is preserved untouched, as on real hardware). */
+static void enter_supervisor_stack(M68k *c) {
+    if (!(c->sr & SR_S)) {
+        c->sr |= SR_S;
+        c->a[7] = c->ssp;
+    }
+}
+
 void m68k_raise_exception(M68k *c, int vec) {
     uint16_t old_sr = c->sr;
+    /* 68000 stacked PC: illegal/privilege/lineA/lineF stack the address of
+       the offending instruction; all other exceptions stack the next PC. */
+    uint32_t stack_pc = c->pc;
+    if (vec == 4 || vec == 8 || vec == 10 || vec == 11) stack_pc = c->insn_pc;
     /* 68000 exception frame: 32-bit PC then 16-bit SR (SR ends up at sp) */
-    push32(c, c->pc);
+    enter_supervisor_stack(c);
+    push32(c, stack_pc);
     push16(c, old_sr);
     c->sr |= SR_S;
     c->sr &= ~SR_T;
-    c->sr = (c->sr & ~SR_IPL) | (vec >= 24 && vec <= 31 ? (uint16_t)(vec - 24) << 8 : 0) | (c->sr & SR_IPL);
-    if (vec >= 24 && vec <= 31) c->sr = (c->sr & ~SR_IPL) | ((uint16_t)(vec - 24) << 8);
+    if (vec >= 24 && vec <= 31) /* interrupts raise IPL to their level */
+        c->sr = (c->sr & ~SR_IPL) | ((uint16_t)(vec - 24) << 8);
     uint32_t vaddr = (uint32_t)vec * 4;
     c->pc = m68k_read32(c, vaddr);
+}
+
+/* Bus error (vector 2): 68000 pushes an extended frame — SR, PC, instruction
+   register, fault address, special status word (14 bytes total). */
+void m68k_raise_bus_error(M68k *c, uint32_t pc) {
+    Machine *m = c->m;
+    uint32_t addr = m->bus_error_addr;
+    int write = m->bus_error_write;
+    int size = m->bus_error_size;
+    uint16_t old_sr = c->sr;
+    m->bus_error_pending = 0;
+    /* status word: function code in bits 15-13 (6 = supervisor program fetch
+       when the fault address is the PC itself, else 5 = supervisor data),
+       R/W in bit 10 (1 = read), transfer size in bits 9-8 */
+    int fc = (addr == pc) ? 6 : 5;
+    int rw = write ? 0 : 1;
+    int sz = size == 1 ? 1 : size == 2 ? 2 : 3;
+    uint16_t status = (uint16_t)((fc << 13) | (rw << 10) | (sz << 8));
+    enter_supervisor_stack(c);
+    push16(c, status);   /* SP+12 */
+    push32(c, addr);     /* SP+8  */
+    push16(c, 0);        /* SP+6  instruction register (not tracked) */
+    push32(c, pc);       /* SP+2  */
+    push16(c, old_sr);   /* SP+0  */
+    c->sr |= SR_S;
+    c->sr &= ~SR_T;
+    c->sr = (c->sr & ~SR_IPL) | 0x0700; /* bus error raises IPL to 7 */
+    c->pc = m68k_read32(c, 2 * 4);
 }
 
 /* ---------- reset ---------- */
@@ -150,6 +191,7 @@ int m68k_step(M68k *c) {
         } else vec = 24 + level;
         uint16_t old_sr = c->sr;
         c->stopped = 0; /* taking an interrupt exits STOP */
+        enter_supervisor_stack(c);
         push32(c, c->pc); /* frame: 32-bit PC + 16-bit SR, matching RTE */
         push16(c, old_sr);
         c->sr |= SR_S;
@@ -172,8 +214,19 @@ int m68k_step(M68k *c) {
     }
 
     uint32_t pc_before = c->pc;
+    c->insn_pc = pc_before;
     uint16_t op = m68k_fetch16(c);
+    if (c->m && c->m->bus_error_pending) {
+        m68k_raise_bus_error(c, pc_before);
+        sync_a7_out(c);
+        return 0;
+    }
     m68k_decode_ops(c, op);
+    if (c->m && c->m->bus_error_pending) {
+        m68k_raise_bus_error(c, pc_before);
+        sync_a7_out(c);
+        return 0;
+    }
     (void)pc_before;
     sync_a7_out(c);
     return 0;

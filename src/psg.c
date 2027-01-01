@@ -21,6 +21,7 @@ void psg_write(Machine *m, uint32_t a, uint8_t v) {
         int r = p->selected;
         p->reg[r] = v;
         if (r == 13) psg_set_envelope_shape(m, v & 15);
+        if (r == 14) fdc_set_porta(m, v); /* port A: floppy drive/side select */
         return;
     }
 }

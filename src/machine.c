@@ -3,6 +3,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* CPU interrupt acknowledge: MFP supplies the vector for level 6,
+   other levels use the autovector */
+static int machine_iack(Machine *m, int level) {
+    if (level == 6) return mfp_iack(m);
+    return 24 + level;
+}
+
 Machine *machine_create(int pal, uint32_t ram_size) {
     Machine *m = calloc(1, sizeof(Machine));
     if (ram_size > RAM_MAX) ram_size = RAM_MAX;
@@ -14,7 +21,7 @@ Machine *machine_create(int pal, uint32_t ram_size) {
     m->rom_size = 0;
     m->log = stderr;
     m->cpu.m = m;
-    m->cpu.iack = NULL; /* set below */
+    m->cpu.iack = machine_iack;
     return m;
 }
 

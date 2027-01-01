@@ -12,6 +12,7 @@ typedef struct M68k {
     uint32_t a[8];      /* address registers (a7 = USP/SSP) */
     uint32_t usp, ssp;
     uint32_t pc;
+    uint32_t insn_pc;   /* PC of the instruction currently executing */
     uint16_t sr;
     int      stopped;   /* STOP state */
     int      halted;    /* double bus fault */
@@ -42,6 +43,9 @@ void m68k_reset(M68k *c, Machine *m);
 int  m68k_step(M68k *c);
 void m68k_set_ipl(M68k *c, int level);
 void m68k_raise_exception(M68k *c, int vector_number);
+/* raise a bus error (vector 2) for a fault at `pc` using the machine's
+   latched bus_error_* state */
+void m68k_raise_bus_error(M68k *c, uint32_t pc);
 
 /* helpers shared with op files */
 uint16_t m68k_read16(M68k *c, uint32_t addr);

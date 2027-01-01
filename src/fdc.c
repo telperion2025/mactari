@@ -15,7 +15,7 @@ void fdc_reset(Machine *m) {
     f->irq = 0; f->drq = 0;
     f->dma_addr = 0; f->dma_mode = 0; f->sector_count = 0;
     f->dma_active = 0; f->pending_cmd = 0; f->sector_bytes_left = 0;
-    f->cur_drive = 0; f->cur_side = 0;
+    f->cur_drive = 0; f->cur_side = 0; f->selected = 0;
     for (int i = 0; i < 2; i++) { f->geom_spt[i] = ST_SPT; f->geom_heads[i] = 1; f->geom_tracks[i] = ST_TRACKS; }
 }
 
@@ -63,6 +63,39 @@ static void fdc_irq(Machine *m, int on) {
     mfp_set_gpip(m, 5, on ? 1 : 0); /* GPIP5 active */
 }
 
+static void fdc_complete_cmd(Machine *m);
+
+/* PSG port A (register 14) low bits, active low (see TOS floppy.c
+   convert_drive_and_side): bit0 = side (0 = side 1), bit1 = drive 0
+   select, bit2 = drive 1 select. */
+void fdc_set_porta(Machine *m, uint8_t porta) {
+    Fdc *f = &m->fdc;
+    if (!(porta & 0x02)) { f->cur_drive = 0; f->selected = 1; }
+    else if (!(porta & 0x04)) { f->cur_drive = 1; f->selected = 1; }
+    else f->selected = 0; /* no drive selected */
+    f->cur_side = (porta & 0x01) ? 0 : 1;
+}
+
+/* A stock ST always has the internal drive A: connected; drive B: exists
+   only when media is attached.  A command issued to a drive that is not
+   connected never completes (the TOS floppy driver times it out). */
+static int fdc_drive_connected(Fdc *f) {
+    if (!f->selected) return 0;
+    if (f->cur_drive == 0) return 1;
+    if (f->cur_drive == 1) return f->present[1];
+    return 0;
+}
+
+/* WD1772 type-I status: bit2 = TRACK0 (head over track 0), bit4 = seek
+   error.  Maintain TRACK0 from the head position after each type-I command. */
+static void fdc_type1_done(Machine *m) {
+    Fdc *f = &m->fdc;
+    if (f->track == 0) f->status |= 0x04;
+    else f->status &= ~0x04;
+    f->status &= ~0x10; /* clear seek error */
+    fdc_complete_cmd(m);
+}
+
 static void fdc_complete_cmd(Machine *m) {
     Fdc *f = &m->fdc;
     f->status &= ~0x01; /* not busy */
@@ -102,19 +135,21 @@ static void fdc_command(Machine *m, uint8_t cmd) {
     uint8_t type = cmd & 0xF0;
     switch (cmd & 0xF0) {
         case 0x00: /* restore */
+            if (!fdc_drive_connected(f)) break; /* no drive: never completes */
             f->track = 0; f->data = 0;
-            f->status &= ~0x04; /* track 0: clear seek error */
-            fdc_complete_cmd(m);
+            fdc_type1_done(m);
             break;
         case 0x10: /* seek */
+            if (!fdc_drive_connected(f)) break;
             f->track = f->data;
-            fdc_complete_cmd(m);
+            fdc_type1_done(m);
             break;
         case 0x20: case 0x30: case 0x40: case 0x50: case 0x60: case 0x70: /* step variants */
+            if (!fdc_drive_connected(f)) break;
             if (cmd & 0x10) f->track += (cmd & 0x20) ? 1 : -1; /* step in/out */
             if (cmd & 0x40) { if (f->track < 255) f->track++; } /* step in */
             if (cmd & 0x20 && !(cmd & 0x40)) { if (f->track > 0) f->track--; }
-            fdc_complete_cmd(m);
+            fdc_type1_done(m);
             break;
         case 0x80: case 0x90: /* read sector */
             fdc_do_read_sector(m);
@@ -146,56 +181,82 @@ static void fdc_command(Machine *m, uint8_t cmd) {
 
 void fdc_acsi_exec(Machine *m);
 
+/* DMA/FDC register model, matching the Atari ST hardware as accessed by
+   TOS/EmuTOS (see bios/dma.h):
+   - 0xFF8606.w (alias 0xFF8602.w): control/select word.
+       write: select value — bit1 (0x02) A0, bit2 (0x04) A1, bit3 (0x08)
+              1=ACSI 0=floppy, bit4 (0x10) sector-count access,
+              bit7 (0x80) floppy DRQ gate, bit8 (0x100) write bit.
+       read:  DMA status — bit0 OK, bit1 sector-count-not-zero, bit2 DRQ.
+   - 0xFF8604.w (alias 0xFF8600.w): data word — sector count when the
+       select word has bit4 set, otherwise the FDC register chosen by
+       A1/A0 (0=command/status, 1=track, 2=sector, 3=data), or the ACSI
+       device when bit3 is set.
+   - 0xFF8609/0xFF860B/0xFF860D (bytes): DMA address high/mid/low.
+   - 0xFF860F (byte): mode control (Falcon density) — stored, unused. */
 uint16_t fdc_read(Machine *m, uint32_t a) {
     Fdc *f = &m->fdc;
-    int hdc = (f->dma_mode >> 7) & 1;
-    if (a == 0xFF8604) return f->sector_count;
-    if (a == 0xFF8606) {
-        if (hdc) return f->acsi_buf_len ? f->acsi_buf[f->acsi_buf_pos] : 0;
-        switch (f->cmd_sel) {
+    switch (a) {
+    case 0xFF8600:
+    case 0xFF8604:
+        if (f->dma_mode & 0x10) return f->sector_count;
+        if (f->dma_mode & 0x08)
+            return f->acsi_buf_len ? f->acsi_buf[f->acsi_buf_pos] : 0;
+        switch ((f->dma_mode >> 1) & 3) {
+            case 0: return f->status;
             case 1: return f->track;
             case 2: return f->sector;
-            case 3: return f->data;
-            default: return f->status;
+            default: return f->data;
         }
+    case 0xFF8602:
+    case 0xFF8606:
+        return (uint16_t)(0x0001 | (f->sector_count ? 0x0002 : 0) |
+                          (f->drq ? 0x0004 : 0));
+    case 0xFF8609: return (f->dma_addr >> 16) & 0xFF;
+    case 0xFF860B: return (f->dma_addr >> 8) & 0xFF;
+    case 0xFF860D: return f->dma_addr & 0xFF;
+    default: return 0xFFFF;
     }
-    if (a == 0xFF8609) return f->dma_mode;
-    return 0xFFFF;
 }
 
 void fdc_write(Machine *m, uint32_t a, uint16_t v) {
     Fdc *f = &m->fdc;
-    if (a == 0xFF8604) { f->sector_count = v; return; }
-    if (a == 0xFF8606) {
-        if ((f->dma_mode & 0x80) == 0) {
-            switch (f->cmd_sel) {
-                case 0:
-                    if (!(f->status & 0x01)) fdc_command(m, (uint8_t)v);
-                    break;
-                case 1: f->track = v & 0xFF; break;
-                case 2: f->sector = v & 0xFF; break;
-                case 3: f->data = v & 0xFF; break;
-            }
-        } else {
-            /* ACSI command byte */
+    switch (a) {
+    case 0xFF8602:
+    case 0xFF8606:
+        f->dma_mode = v; /* control/select word */
+        return;
+    case 0xFF8600:
+    case 0xFF8604:
+        if (f->dma_mode & 0x10) { f->sector_count = v; return; }
+        if (f->dma_mode & 0x08) { /* ACSI command byte */
             if (f->acsi_len < 10) f->acsi_cmd[f->acsi_len++] = v & 0xFF;
             if (f->acsi_len == 6) fdc_acsi_exec(m);
+            return;
+        }
+        switch ((f->dma_mode >> 1) & 3) {
+            case 0:
+                /* type-IV (force interrupt, 0xD0) is accepted even while
+                   busy: it aborts the command in progress */
+                if (!(f->status & 0x01) || (v & 0xF0) == 0xD0)
+                    fdc_command(m, (uint8_t)v);
+                break;
+            case 1: f->track = v & 0xFF; break;
+            case 2: f->sector = v & 0xFF; break;
+            case 3: f->data = v & 0xFF; break;
         }
         return;
-    }
-    if (a == 0xFF8609 || a == 0xFF860B || a == 0xFF860D) {
-        /* DMA address + mode writes share these addresses depending on bit0 */
-        if ((v & 0x100) || a != 0xFF8609) {
-            /* address byte */
-            if (a == 0xFF8609) f->dma_addr = (f->dma_addr & 0x00FFFF) | ((uint32_t)(v & 0xFF) << 16);
-            if (a == 0xFF860B) f->dma_addr = (f->dma_addr & 0xFF00FF) | ((uint32_t)(v & 0xFF) << 8);
-            if (a == 0xFF860D) f->dma_addr = (f->dma_addr & 0xFFFF00) | (v & 0xFF);
-        }
-        if (a == 0xFF8609) {
-            f->dma_mode = v & 0x1FF;
-            f->cmd_sel = (v >> 3) & 3; /* approximate FDC register select */
-        }
+    case 0xFF8609:
+        f->dma_addr = (f->dma_addr & 0x00FFFF) | ((uint32_t)(v & 0xFF) << 16);
         return;
+    case 0xFF860B:
+        f->dma_addr = (f->dma_addr & 0xFF00FF) | ((uint32_t)(v & 0xFF) << 8);
+        return;
+    case 0xFF860D:
+        f->dma_addr = (f->dma_addr & 0xFFFF00) | (v & 0xFF);
+        return;
+    default:
+        return; /* 0xFF860F modectl and pads: ignored */
     }
 }
 
