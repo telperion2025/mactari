@@ -1,10 +1,11 @@
-{ test_fdc.pas — WD1772 + DMA read sector from a .ST image.  Ported from tests/test_fdc.c }
+{ test_fdc.pas — WD1772 + DMA read sector from .ST and .MSA images.
+  Ported from tests/test_fdc.c }
 program test_fdc;
 
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, st_types, st_sys, st_machine, st_fdc;
+  SysUtils, st_types, st_sys, st_machine, st_fdc, st_state;
 
 var
   failures: Integer = 0;
@@ -18,6 +19,20 @@ begin
   end;
 end;
 
+{ TOS-style sector read: select side/drive via PSG port A, program the
+  DMA address (mid byte), track/sector registers, issue READ SECTOR. }
+procedure fdc_read_sector(m: PMachine; porta, track, sector, dma_mid: Integer);
+begin
+  fdc_set_porta(m, porta);
+  fdc_write(m, $FF8609, $00);
+  fdc_write(m, $FF860B, Word(dma_mid));
+  fdc_write(m, $FF860D, $00);
+  fdc_write(m, $FF8606, $82); fdc_write(m, $FF8604, Word(track));
+  fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, Word(sector));
+  fdc_write(m, $FF8606, $80); fdc_write(m, $FF8604, $80);
+  machine_run(m, 100000);
+end;
+
 var
   path: string;
   f: File;
@@ -26,6 +41,15 @@ var
   i: LongInt;
   m: PMachine;
   fd: PFdc;
+  { MSA test vars }
+  mpath: string;
+  mf: File;
+  mhdr: array[0..9] of Byte;
+  mlen: array[0..1] of Byte;
+  mt24: array[0..23] of Byte;
+  mt12: array[0..11] of Byte;
+  m2: PMachine;
+  bhdr: array[0..9] of Byte;
 begin
   path := '/tmp/test_fdc_pascal.st';
   FillChar(sector[0], 512, $5A);
@@ -72,6 +96,116 @@ begin
   fdc_write(m, $FF8606, $80); fdc_write(m, $FF8604, $80);
   machine_run(m, 1000);
   Check((fd^.status and $04) <> 0, 'read on empty drive errors');
+
+  { ---- MSA image (M4): magic-detected, RLE-decoded, read-only ---- }
+  mpath := '/tmp/test_fdc_pascal.msa';
+  mhdr[0] := $0E; mhdr[1] := $0F; mhdr[2] := $00; mhdr[3] := $09;
+  mhdr[4] := $00; mhdr[5] := $01; mhdr[6] := $00; mhdr[7] := $00;
+  mhdr[8] := $00; mhdr[9] := $01;   { magic, spt=9, sides-1=1, tracks 0..1 }
+  Assign(mf, mpath);
+  Rewrite(mf, 1);
+  BlockWrite(mf, mhdr[0], 10);
+  { t0s0: raw track, sector 1 = $5A, rest 0 }
+  mlen[0] := $12; mlen[1] := $00;   { 4608 = 9*512 raw }
+  BlockWrite(mf, mlen[0], 2);
+  FillChar(sector[0], 512, $5A); BlockWrite(mf, sector[0], 512);
+  FillChar(sector[0], 512, 0);
+  for i := 1 to 8 do BlockWrite(mf, sector[0], 512);
+  { t0s1: RLE: 16 literals $10..$1F, run 496 x $A5, run 4096 x 0 }
+  for i := 0 to 15 do mt24[i] := $10 + i;
+  mt24[16] := $E5; mt24[17] := $A5; mt24[18] := $01; mt24[19] := $F0;
+  mt24[20] := $E5; mt24[21] := $00; mt24[22] := $10; mt24[23] := $00;
+  mlen[0] := $00; mlen[1] := $18;   { 24 bytes }
+  BlockWrite(mf, mlen[0], 2);
+  BlockWrite(mf, mt24[0], 24);
+  { t1s0: RLE with literal $E5: run 1 x $E5, run 511 x $5A, run 4096 x 0 }
+  mt12[0] := $E5; mt12[1] := $E5; mt12[2] := $00; mt12[3] := $01;
+  mt12[4] := $E5; mt12[5] := $5A; mt12[6] := $01; mt12[7] := $FF;
+  mt12[8] := $E5; mt12[9] := $00; mt12[10] := $10; mt12[11] := $00;
+  mlen[0] := $00; mlen[1] := $0C;   { 12 bytes }
+  BlockWrite(mf, mlen[0], 2);
+  BlockWrite(mf, mt12[0], 12);
+  { t1s1: raw track, sector 1 = $C3, rest 0 }
+  mlen[0] := $12; mlen[1] := $00;
+  BlockWrite(mf, mlen[0], 2);
+  FillChar(sector[0], 512, $C3); BlockWrite(mf, sector[0], 512);
+  FillChar(sector[0], 512, 0);
+  for i := 1 to 8 do BlockWrite(mf, sector[0], 512);
+  Close(mf);
+
+  Check(fdc_open_image(m, 0, mpath) = 0, 'msa open');
+  Check(fd^.present[0] = 1, 'msa present');
+  Check(fd^.img_readonly[0] = 1, 'msa readonly');
+  Check(fd^.img_name[0] = mpath, 'msa name');
+  Check((fd^.geom_spt[0] = 9) and (fd^.geom_heads[0] = 2) and
+        (fd^.geom_tracks[0] = 2), 'msa geom');
+
+  { t0s0s1: raw track reads back $5A (porta $01 = drive A side 0) }
+  fdc_read_sector(m, $01, 0, 1, $40);
+  Check(bus_read8(m, $4000) = $5A, 'msa t0s0 byte0');
+  Check(bus_read8(m, $4000 + 511) = $5A, 'msa t0s0 byte511');
+
+  { t0s1s1: RLE track — literals then run (porta $00 = side 1) }
+  fdc_read_sector(m, $00, 0, 1, $42);
+  Check(bus_read8(m, $4200) = $10, 'msa rle literal0');
+  Check(bus_read8(m, $4200 + 15) = $1F, 'msa rle literal15');
+  Check(bus_read8(m, $4200 + 16) = $A5, 'msa rle run start');
+  Check(bus_read8(m, $4200 + 511) = $A5, 'msa rle run end');
+
+  { t1s0s1: literal $E5 via run, then $5A run }
+  fdc_read_sector(m, $01, 1, 1, $44);
+  Check(bus_read8(m, $4400) = $E5, 'msa literal E5');
+  Check(bus_read8(m, $4400 + 1) = $5A, 'msa t1s0 byte1');
+  Check(bus_read8(m, $4400 + 511) = $5A, 'msa t1s0 byte511');
+
+  { t1s1s1: second raw track at the correct absolute offset }
+  fdc_read_sector(m, $00, 1, 1, $46);
+  Check(bus_read8(m, $4600) = $C3, 'msa t1s1 byte0');
+  { t1s1s9: last sector of the image is zero-filled raw data }
+  fdc_read_sector(m, $00, 1, 9, $46);
+  Check(bus_read8(m, $4600) = $00, 'msa t1s1s9 zero');
+
+  { write attempt on the read-only MSA image: write-protect error }
+  fdc_set_porta(m, $01);
+  fdc_write(m, $FF8609, $00); fdc_write(m, $FF860B, $48); fdc_write(m, $FF860D, $00);
+  fdc_write(m, $FF8606, $82); fdc_write(m, $FF8604, 0);
+  fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, 1);
+  fdc_write(m, $FF8606, $80); fdc_write(m, $FF8604, $A0);
+  machine_run(m, 1000);
+  Check((fd^.status and $40) <> 0, 'msa write protect');
+  { data untouched }
+  fdc_read_sector(m, $01, 0, 1, $40);
+  Check(bus_read8(m, $4000) = $5A, 'msa data untouched');
+
+  { state round-trip: read-only flag recomputed on load }
+  Check(machine_save_state(m, '/tmp/test_fdc_msa_pas.stst') = 0, 'msa state save');
+  m2 := machine_create(1, 512 * 1024);
+  Check(machine_load_state(m2, '/tmp/test_fdc_msa_pas.stst') = 0, 'msa state load');
+  Check(m2^.fdc.present[0] = 1, 'msa state present');
+  Check(m2^.fdc.img_readonly[0] = 1, 'msa state readonly');
+  Check(m2^.fdc.img_name[0] = mpath, 'msa state name');
+  fdc_read_sector(m2, $01, 0, 1, $40);
+  Check(bus_read8(m2, $4000) = $5A, 'msa state read');
+  machine_destroy(m2);
+  DeleteFile('/tmp/test_fdc_msa_pas.stst');
+
+  { corrupt MSA files are rejected }
+  bhdr[0] := $0E; bhdr[1] := $0F; bhdr[2] := $00; bhdr[3] := $09;
+  bhdr[4] := $00; bhdr[5] := $01; bhdr[6] := $00; bhdr[7] := $00;
+  bhdr[8] := $00; bhdr[9] := $01;
+  Assign(mf, '/tmp/test_fdc_bad.msa');
+  Rewrite(mf, 1);
+  BlockWrite(mf, bhdr[0], 4);   { truncated header }
+  Close(mf);
+  Check(fdc_open_image(m, 0, '/tmp/test_fdc_bad.msa') = -1, 'msa truncated rejected');
+  Assign(mf, '/tmp/test_fdc_bad.msa');
+  Rewrite(mf, 1);
+  bhdr[2] := $00; bhdr[3] := $00;   { spt = 0: invalid }
+  BlockWrite(mf, bhdr[0], 10);
+  Close(mf);
+  Check(fdc_open_image(m, 0, '/tmp/test_fdc_bad.msa') = -1, 'msa bad spt rejected');
+  DeleteFile('/tmp/test_fdc_bad.msa');
+  DeleteFile(mpath);
 
   machine_destroy(m);
   DeleteFile(path);

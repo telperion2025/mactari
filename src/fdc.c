@@ -21,7 +21,7 @@ void fdc_reset(Machine *m) {
 
 void fdc_close(Machine *m) {
     Fdc *f = &m->fdc;
-    for (int i = 0; i < 2; i++) if (f->img[i]) { fclose(f->img[i]); f->img[i] = NULL; f->present[i] = 0; }
+    for (int i = 0; i < 2; i++) if (f->img[i]) { fclose(f->img[i]); f->img[i] = NULL; f->present[i] = 0; f->img_readonly[i] = 0; }
     if (f->hd_img) { fclose(f->hd_img); f->hd_img = NULL; }
 }
 
@@ -36,14 +36,119 @@ static void detect_geom(Fdc *f, int drive) {
     f->present[drive] = 1;
 }
 
+/* ---- MSA (Magic Shadow Archiver) image support ----
+ * Format (all words big-endian):
+ *   header:  word $0E0F magic, word sectors/track, word sides-1,
+ *            word starting track, word ending track (all 0-based)
+ *   then one block per track+side in alternating side order:
+ *            word data length, then data bytes.
+ *   data length == 512*spt  -> raw track, copy verbatim
+ *   data length <  512*spt  -> RLE: bytes copy literally until $E5, which
+ *            starts a run: $E5 <byte> <word count BE> (a literal $E5 on
+ *            disk is encoded as the run $E5 $E5 $00 $01)
+ * The decoded image is written to an anonymous tmpfile in absolute
+ * .ST layout (tracks before the starting track are zero-filled) and is
+ * read-only: writes get the WD1772 write-protect error. */
+static int msa_open(Machine *m, int drive, const char *path) {
+    Fdc *f = &m->fdc;
+    FILE *in = NULL, *out = NULL;
+    uint8_t hdr[10], lenb[2], zero[512] = { 0 };
+    uint8_t *buf = NULL;
+    int spt, sides, trk0, trk1, t, s, track_bytes, rc = -1;
+
+    in = fopen(path, "rb");
+    if (!in) return -1;
+    if (fread(hdr, 1, 10, in) != 10) goto done;
+    spt   = (hdr[2] << 8) | hdr[3];
+    sides = ((hdr[4] << 8) | hdr[5]) + 1;
+    trk0  = (hdr[6] << 8) | hdr[7];
+    trk1  = (hdr[8] << 8) | hdr[9];
+    if (spt < 1 || spt > 32 || sides < 1 || sides > 2 ||
+        trk0 > trk1 || trk1 > 255) goto done;
+    track_bytes = spt * ST_SECTOR;
+    buf = malloc(track_bytes);
+    out = tmpfile();
+    if (!buf || !out) goto done;
+
+    /* zero-fill tracks before the starting track (absolute offsets) */
+    for (t = 0; t < trk0 * sides; t++)
+        for (s = 0; s < spt; s++)
+            if (fwrite(zero, 1, ST_SECTOR, out) != ST_SECTOR) goto done;
+
+    for (t = trk0; t <= trk1; t++) {
+        for (s = 0; s < sides; s++) {
+            int len, produced = 0, consumed = 0;
+            if (fread(lenb, 1, 2, in) != 2) goto done;
+            len = (lenb[0] << 8) | lenb[1];
+            if (len == track_bytes) {
+                /* uncompressed track */
+                if (fread(buf, 1, track_bytes, in) != (size_t)track_bytes) goto done;
+            } else if (len < track_bytes) {
+                /* RLE-compressed track */
+                while (consumed < len && produced < track_bytes) {
+                    int c = fgetc(in);
+                    if (c == EOF) goto done;
+                    consumed++;
+                    if (c != 0xE5) {
+                        buf[produced++] = (uint8_t)c;
+                    } else {
+                        int d = fgetc(in), hi = fgetc(in), lo = fgetc(in), run;
+                        if (d == EOF || hi == EOF || lo == EOF) goto done;
+                        consumed += 3;
+                        run = (hi << 8) | lo;
+                        if (run < 1 || produced + run > track_bytes) goto done;
+                        memset(buf + produced, d, run);
+                        produced += run;
+                    }
+                }
+                if (produced != track_bytes) goto done; /* under-run */
+            } else {
+                goto done; /* length larger than a whole track: corrupt */
+            }
+            if (fwrite(buf, 1, track_bytes, out) != (size_t)track_bytes) goto done;
+        }
+    }
+    rc = 0;
+
+done:
+    if (in) fclose(in);
+    free(buf);
+    if (rc != 0) {
+        if (out) fclose(out);
+        return -1;
+    }
+    f->img[drive] = out;
+    strncpy(f->img_name[drive], path, 511);
+    f->img_name[drive][511] = 0;
+    f->geom_spt[drive] = spt;
+    f->geom_heads[drive] = sides;
+    f->geom_tracks[drive] = trk1 + 1;
+    f->present[drive] = 1;
+    f->img_readonly[drive] = 1;
+    return 0;
+}
+
 int fdc_open_image(Machine *m, int drive, const char *path) {
     Fdc *f = &m->fdc;
+    FILE *img;
+    uint8_t magic[2];
     if (drive < 0 || drive > 1) return -1;
-    if (f->img[drive]) fclose(f->img[drive]);
-    f->img[drive] = fopen(path, "r+b");
-    if (!f->img[drive]) f->img[drive] = fopen(path, "rb");
-    if (!f->img[drive]) return -1;
+    if (f->img[drive]) { fclose(f->img[drive]); f->img[drive] = NULL; }
+    f->present[drive] = 0;
+    f->img_readonly[drive] = 0;
+    f->img_name[drive][0] = 0;
+    img = fopen(path, "r+b");
+    if (!img) img = fopen(path, "rb");
+    if (!img) return -1;
+    /* MSA auto-detect by magic $0E0F (same convention as other emulators) */
+    if (fread(magic, 1, 2, img) == 2 && magic[0] == 0x0E && magic[1] == 0x0F) {
+        fclose(img);
+        return msa_open(m, drive, path);
+    }
+    rewind(img);
+    f->img[drive] = img;
     strncpy(f->img_name[drive], path, 511);
+    f->img_name[drive][511] = 0;
     detect_geom(f, drive);
     return 0;
 }
@@ -53,6 +158,7 @@ int fdc_eject_image(Machine *m, int drive) {
     if (drive < 0 || drive > 1) return -1;
     if (f->img[drive]) { fclose(f->img[drive]); f->img[drive] = NULL; }
     f->present[drive] = 0;
+    f->img_readonly[drive] = 0;
     f->img_name[drive][0] = 0;
     if (f->cur_drive == drive) {
         /* abort any in-progress transfer so the CPU cannot hang on DRQ */
@@ -137,6 +243,12 @@ static void fdc_do_read_sector(Machine *m) {
 
 static void fdc_do_write_sector(Machine *m) {
     Fdc *f = &m->fdc;
+    if (f->img_readonly[f->cur_drive]) {
+        /* MSA image: write-protect error (WD1772 status bit 6) */
+        f->status |= 0x40;
+        fdc_complete_cmd(m);
+        return;
+    }
     f->sector_bytes_left = ST_SECTOR;
     f->dma_active = 1;
     f->drq = 1;

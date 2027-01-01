@@ -421,3 +421,51 @@ exists), configurable frame skip, and an on-screen config/disk UI.
 
 Verification: 10 C suites + 4 asm68k suites + selftest 37/37; CI green
 (c-tests, pascal-tests, toolchain-parity) on PR #8.
+
+## 16. M4 completion — MSA disk image support (read-only, C + Pascal)
+
+Spec §16 M4 requires `.ST`/`.MSA`; only `.ST` existed. MSA (Magic Shadow
+Archiver) support is now implemented in both implementations.
+
+**Format** (verified against the MSA format documentation — info-coach.fr
+"FD Image File Format", atari-forum format write-up, and the docs.rs
+format198x crate — after direct fetches were blocked): 10-byte header of
+big-endian words — magic `$0E0F`, sectors/track, sides-1, starting track,
+ending track — then one block per track+side in alternating side order.
+Each block is a big-endian word data length plus data: length == 512×spt
+means a raw track copied verbatim; shorter means RLE where bytes copy
+literally until `$E5`, which starts a run `$E5 <byte> <word count BE>`
+(a literal `$E5` on disk is encoded as the run `$E5 $E5 $00 $01`).
+
+**Implementation** (`src/fdc.c`): `fdc_open_image` sniffs the magic and
+decodes MSA into an anonymous `tmpfile()` in absolute `.ST` layout —
+tracks before the starting track are zero-filled so sector offsets stay
+absolute — so the existing sector-offset DMA read path works unchanged.
+Geometry (spt/sides/tracks) comes from the MSA header instead of file
+size. Corrupt inputs (truncated header, invalid spt/sides/track ranges,
+block longer than a track, RLE under/over-run) are rejected with -1.
+
+**Read-only**: MSA images decode to a temp file but writes are refused
+with the WD1772 write-protect error (status bit 6) — re-encoding RLE on
+write is out of scope. The new `Fdc.img_readonly[]` flag is *recomputed*
+by `fdc_open_image`, so state save/load round-trips preserve it without
+a format change (load reopens images via `fdc_open_image`, verified by
+test). `fdc_reset` deliberately does not clear it — media state persists
+across reset like `present`.
+
+**Pascal mirror** (`st_fdc.pas`): same decoder, but the temp file is
+named (`GetTempDir` + pid + drive + counter) and reopened read-only;
+`img_tmpname[]` (Pascal-only field) tracks it for deletion on
+eject/close/replace. `st_types.pas` gains `img_readonly[]`/`img_tmpname[]`.
+
+**Tests** (`tests/test_fdc.c` + `pascal/tests/test_fdc.pas`): build an
+MSA with a raw track, an RLE track (literals + runs), an RLE track with
+a literal `$E5` via run, and a second raw track; verify geometry from
+the header, raw read-back, RLE literal/run decoding, the literal `$E5`,
+absolute track/side/sector offsets, side selection via PSG port A,
+write-protect error with data untouched, state round-trip preserving
+read-only, and corrupt-file rejection. Live smoke: REPL `disk a
+file.msa` detects, decodes and lists the image.
+
+Verification: all 10 C suites pass, clean rebuild zero warnings,
+`emutos.img` md5 unchanged; CI green on PR #9.

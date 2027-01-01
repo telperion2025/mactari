@@ -22,7 +22,8 @@ Implemented and unit-tested:
 - **YM2149 PSG** — 3 tone + noise + envelope, AY logarithmic DAC table,
   per-frame sample buffer with host callback
 - **WD1772 + DMA floppy** — type I/II commands, sector read/write via DMA
-  against `.ST` images (A:/B:), ACSI hard-disk stub
+  against `.ST` images (A:/B:) and read-only `.MSA` images (magic-detected,
+  RLE-decoded, write-protect error on write attempts), ACSI hard-disk stub
 - **IKBD** — 6850 ACIA at `0xFFFC00`, key/mouse/joystick injection, GPIP4 IRQ
 - **Blitter** — functional copy with done interrupt on GPIP3
 - **Save states** — versioned format, transactional load, `--save-state`/
