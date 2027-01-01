@@ -15,6 +15,8 @@ typedef struct Fdc {
     FILE *img[2];
     char  img_name[2][512];
     int   present[2];
+    int   img_readonly[2]; /* 1 = MSA-decoded temp image: writes get write-protect error
+                             (recomputed by fdc_open_image, e.g. on state load) */
     int   cur_drive;
     int   cur_side;
     int   selected;      /* a drive is currently selected via PSG port A */
