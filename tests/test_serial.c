@@ -178,6 +178,81 @@ static void test_rx_interrupt(void) {
     machine_destroy(m);
 }
 
+/* program timer D as the baud generator: prescale /4, data 4 ->
+ * 2.4576 MHz / 4 / 4 = 153.6 kHz; with UCR /16 that is 9600 baud.
+ * One 8N1 char = 10 bits x 16 expiries x 16 MFP cycles = 2560 MFP
+ * cycles ~ 8356 CPU cycles (PAL). */
+static void program_9600(Machine *m) {
+    mfp_write(m, MFP_BASE + MFP_TCDCR, 0x01);  /* timer D prescale /4 (low nibble) */
+    mfp_write(m, MFP_BASE + MFP_TDDR, 4);      /* timer D data = 4 */
+    mfp_write(m, UCR, 0x88);                   /* /16 clock, 8N1 */
+}
+
+static void test_baud_tx(void) {
+    Machine *m = new_machine();
+    m->serial_tx = on_tx;
+    program_9600(m);
+    mfp_write(m, TSR, MFP_TSR_ENABLE);
+    mfp_write(m, UDR, 0x41);
+    CHECK(m->mfp.tx_bitmode == 1);             /* clocked by timer D */
+    CHECK(m->mfp.tx_bits_needed == 10);        /* start+8+stop */
+    advance_cpu(m, 8300);                      /* ~2543 MFP cycles < 2560 */
+    CHECK(cap_n == 0);
+    CHECK(m->mfp.tx_pending == 1);
+    advance_cpu(m, 200);                       /* past the char time */
+    CHECK(cap_n == 1 && cap_buf[0] == 0x41);
+    CHECK(m->mfp.tx_pending == 0);
+    machine_destroy(m);
+}
+
+static void test_baud_div1(void) {
+    /* UCR without the /16 bit: one bit per timer D expiry -> 16x faster */
+    Machine *m = new_machine();
+    m->serial_tx = on_tx;
+    mfp_write(m, MFP_BASE + MFP_TCDCR, 0x01);
+    mfp_write(m, MFP_BASE + MFP_TDDR, 4);
+    mfp_write(m, UCR, 0x08);                   /* /1 clock, 8N1 */
+    mfp_write(m, TSR, MFP_TSR_ENABLE);
+    mfp_write(m, UDR, 0x42);
+    CHECK(m->mfp.tx_bitmode == 1);
+    advance_cpu(m, 400);                       /* char = 160 MFP cyc ~ 522 CPU */
+    CHECK(cap_n == 0);
+    advance_cpu(m, 200);
+    CHECK(cap_n == 1 && cap_buf[0] == 0x42);
+    machine_destroy(m);
+}
+
+static void test_baud_rx(void) {
+    Machine *m = new_machine();
+    program_9600(m);
+    mfp_write(m, RSR, MFP_RSR_ENABLE);
+    serial_rx_push(m, 0x55);
+    CHECK(m->mfp.rx_pend == 1);                /* on the wire, not landed */
+    CHECK(m->mfp.rx_full == 0);
+    advance_cpu(m, 8300);
+    CHECK(m->mfp.rx_full == 0);                /* still shifting in */
+    advance_cpu(m, 200);
+    CHECK(m->mfp.rx_pend == 0);
+    CHECK(m->mfp.rx_full == 1);                /* landed after one char */
+    CHECK(mfp_read(m, UDR) == 0x55);
+    machine_destroy(m);
+}
+
+static void test_baud_loopback(void) {
+    Machine *m = new_machine();
+    m->serial_loopback = 1;
+    program_9600(m);
+    mfp_write(m, TSR, MFP_TSR_ENABLE);
+    mfp_write(m, RSR, MFP_RSR_ENABLE);
+    mfp_write(m, UDR, 0x42);
+    advance_cpu(m, 9000);                      /* tx char done, rx shifting */
+    CHECK(m->mfp.rx_full == 0);
+    advance_cpu(m, 9000);                      /* rx char done too */
+    CHECK(m->mfp.rx_full == 1);
+    CHECK(mfp_read(m, UDR) == 0x42);
+    machine_destroy(m);
+}
+
 static void test_loopback(void) {
     Machine *m = new_machine();
     m->serial_tx = on_tx;
@@ -225,11 +300,12 @@ static void test_state_roundtrip(void) {
     Machine *m2;
     uint8_t *buf;
     size_t len;
+    program_9600(m);                           /* baud-accurate mode */
     mfp_write(m, TSR, MFP_TSR_ENABLE);
     mfp_write(m, RSR, MFP_RSR_ENABLE);
-    mfp_write(m, UDR, 0x77);                        /* tx in flight */
-    serial_rx_push(m, 0x88);                        /* rx buffered */
-    advance_cpu(m, 1000);                           /* partial char time */
+    mfp_write(m, UDR, 0x77);                   /* tx in flight (bitmode) */
+    serial_rx_push(m, 0x88);                   /* rx on the wire (bitmode) */
+    advance_cpu(m, 1000);                      /* partial char time */
     len = machine_state_size(m);
     buf = malloc(len);
     CHECK(buf != NULL);
@@ -239,25 +315,38 @@ static void test_state_roundtrip(void) {
     CHECK(machine_state_read(m2, buf, len) == 0);
     CHECK(m2->mfp.rsr == m->mfp.rsr);
     CHECK(m2->mfp.tsr == m->mfp.tsr);
-    CHECK(m2->mfp.rx_full == 1 && m2->mfp.rx_data == 0x88);
+    CHECK(m2->mfp.rx_pend == 1 && m2->mfp.rx_pend_data == 0x88);
     CHECK(m2->mfp.tx_pending == 1 && m2->mfp.tx_data == 0x77);
-    CHECK(m2->mfp.tx_timer == m->mfp.tx_timer);
-    /* the restored machine keeps transmitting: delivery still happens */
+    CHECK(m2->mfp.tx_bitmode == 1 && m2->mfp.tx_bits == m->mfp.tx_bits);
+    CHECK(m2->mfp.tx_bits_needed == 10);
+    CHECK(m2->mfp.usart_div == m->mfp.usart_div);
+    /* the restored machine keeps transmitting on the bit clock */
     m2->serial_tx = on_tx;
     cap_n = 0;
-    advance_cpu(m2, 12000);
+    advance_cpu(m2, 9000);
     CHECK(cap_n == 1 && cap_buf[0] == 0x77);
-    CHECK(mfp_read(m2, UDR) == 0x88);
+    advance_cpu(m2, 9000);
+    CHECK(mfp_read(m2, UDR) == 0x88);          /* rx byte landed too */
 
-    /* v1 compatibility: same bytes with version patched to 1 and the
-       32-byte v2 tail truncated must load with USART defaults */
+    /* v2 compatibility: version patched to 2, 32-byte v3 tail truncated */
+    {
+        Machine *m3 = machine_create(1, 512 * 1024);
+        buf[4] = 2; buf[5] = 0; buf[6] = 0; buf[7] = 0;
+        CHECK(machine_state_read(m3, buf, len - 32) == 0);
+        CHECK(m3->mfp.tx_pending == 1 && m3->mfp.tx_data == 0x77);
+        CHECK(m3->mfp.tx_bitmode == 0);        /* v3 fields default */
+        CHECK(m3->mfp.rx_pend == 0);
+        machine_destroy(m3);
+    }
+    /* v1 compatibility: version patched to 1, both tails (64 bytes) cut */
     {
         Machine *m3 = machine_create(1, 512 * 1024);
         buf[4] = 1; buf[5] = 0; buf[6] = 0; buf[7] = 0;
-        CHECK(machine_state_read(m3, buf, len - 32) == 0);
+        CHECK(machine_state_read(m3, buf, len - 64) == 0);
         CHECK(m3->mfp.rsr == 0);
         CHECK(m3->mfp.tsr == MFP_TSR_EMPTY);
         CHECK(m3->mfp.rx_full == 0 && m3->mfp.tx_pending == 0);
+        CHECK(m3->mfp.tx_bitmode == 0 && m3->mfp.rx_pend == 0);
         machine_destroy(m3);
     }
     free(buf);
@@ -344,6 +433,10 @@ int main(void) {
     test_rx_overrun();
     test_rx_disable_clears();
     test_rx_interrupt();
+    test_baud_tx();
+    test_baud_div1();
+    test_baud_rx();
+    test_baud_loopback();
     test_loopback();
     test_rx_file_bridge();
     test_state_roundtrip();

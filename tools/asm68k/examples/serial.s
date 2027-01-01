@@ -4,10 +4,12 @@
 ; Assembles to a flat binary loaded at $0.
 ;
 ; What it does:
-;   - programs the MFP 68901 USART for 8N1 (UCR $88: clock /16, 8 data
-;     bits, 1 stop bit, no parity) and enables the transmitter (TSR
-;     bit 0) and receiver (RSR bit 0)
-;   - transmits the greeting "ST>" (polling TSR bit 7 = buffer empty)
+;   - programs the baud generator (timer D, delay mode, prescale /4,
+;     data 4 -> 153.6 kHz) and the MFP 68901 USART for 9600 8N1
+;     (UCR $88: clock /16, 8 data bits, 1 stop bit, no parity), then
+;     enables the transmitter (TSR bit 0) and receiver (RSR bit 0)
+;   - transmits the greeting "ST>" (polling TSR bit 7 = buffer empty;
+;     each char takes 10 bit times = ~1.04 ms at 9600 baud)
 ;   - then polls RSR bit 7 = receive buffer full; each received byte is
 ;     stored into a 16-byte buffer at $4000 and echoed back out of the
 ;     transmitter
@@ -15,7 +17,7 @@
 ;
 ; tests/test_serial.c runs this binary with a host capture callback on
 ; m->serial_tx and injects bytes with serial_rx_push(), verifying both
-; directions of the virtualized RS-232 link.
+; directions of the virtualized RS-232 link at the programmed baud rate.
 
         org     $0
         dc.l    $8000           ; reset SSP
@@ -23,7 +25,9 @@
 
         org     $1000
 start:
-        move.b  #$88,$FFFA29    ; UCR: /16 clock, 8N1
+        move.b  #$01,$FFFA1D    ; TCDCR: timer D prescale /4 (low nibble)
+        move.b  #$04,$FFFA25    ; TDDR: 4 -> 2.4576 MHz / 4 / 4 = 153.6 kHz
+        move.b  #$88,$FFFA29    ; UCR: /16 -> 9600 baud, 8N1
         move.b  #$01,$FFFA2D    ; TSR bit0: transmitter enable
         move.b  #$01,$FFFA2B    ; RSR bit0: receiver enable
         lea     msg,a0          ; greeting "ST>"
