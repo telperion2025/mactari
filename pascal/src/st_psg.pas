@@ -17,6 +17,9 @@ procedure psg_set_envelope_shape(m: PMachine; shape: Integer);
 
 implementation
 
+uses
+  st_fdc;
+
 const
   ay_vol: array[0..15] of LongInt = (
     0, 248, 348, 474, 648, 890, 1218, 1678, 2298, 3160, 4352, 5984, 8192, 11264, 15472, 21280
@@ -45,6 +48,8 @@ begin
     p^.reg[r] := v;
     if r = 13 then
       psg_set_envelope_shape(m, v and 15);
+    if r = 14 then
+      fdc_set_porta(m, v); { port A: floppy drive/side select }
     Exit;
   end;
 end;

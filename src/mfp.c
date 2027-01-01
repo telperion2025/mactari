@@ -28,23 +28,23 @@ static void mfp_update_irq(Machine *m) {
 
 static void mfp_set_pending(Machine *m, int source, int on) {
     Mfp *f = &m->mfp;
+    /* IPRA covers sources 15..8, IPRB sources 7..0; bit position = source & 7 */
     if (source >= 8) {
-        int bit = 7 - (source - 8);
+        int bit = source - 8;
         if (on) f->reg[MFP_IPRA] |= (1 << bit); else f->reg[MFP_IPRA] &= ~(1 << bit);
-        if (on) f->reg[MFP_IPRB] &= 0; /* no-op */
-        (void)0;
     } else {
-        int bit = 7 - source;
+        int bit = source;
         if (on) f->reg[MFP_IPRB] |= (1 << bit); else f->reg[MFP_IPRB] &= ~(1 << bit);
     }
-    /* IPR is read-only-ish (cleared on IACK); keep simple */
     mfp_update_irq(m);
 }
 
 uint8_t mfp_read(Machine *m, uint32_t a) {
     Mfp *f = &m->mfp;
-    int idx = (a - 0xFF8900) & 0x3F;
+    int idx = (a - MFP_BASE) & 0x3F;
     switch (idx) {
+        case MFP_GPIPDDR: return f->gpireg;
+        case MFP_DDR: return f->gpddr;
         case MFP_TADR: return (uint8_t)(f->tcount[0] & 0xFF);
         case MFP_TBDR: return (uint8_t)(f->tcount[1] & 0xFF);
         case MFP_TCDR: return (uint8_t)(f->tcount[2] & 0xFF);
@@ -55,19 +55,22 @@ uint8_t mfp_read(Machine *m, uint32_t a) {
 
 void mfp_write(Machine *m, uint32_t a, uint8_t v) {
     Mfp *f = &m->mfp;
-    int idx = (a - 0xFF8900) & 0x3F;
+    int idx = (a - MFP_BASE) & 0x3F;
     switch (idx) {
+        case MFP_GPIPDDR:
+            /* writes affect only output bits; external input lines keep their level */
+            f->gpireg = (uint8_t)((f->gpireg & ~f->gpddr) | (v & f->gpddr));
+            return;
+        case MFP_DDR: f->gpddr = v; f->reg[MFP_DDR] = v; return;
         case MFP_TADR: f->tdr[0] = (f->tdr[0] & 0xFF00) | v; f->tcount[0] = f->tdr[0]; return;
-        case 0x22: f->tdr[0] = (f->tdr[0] & 0xFF) | (v << 8); return;
         case MFP_TBDR: f->tdr[1] = (f->tdr[1] & 0xFF00) | v; f->tcount[1] = f->tdr[1]; return;
-        case 0x24: f->tdr[1] = (f->tdr[1] & 0xFF) | (v << 8); return;
         case MFP_TCDR: f->tdr[2] = (f->tdr[2] & 0xFF00) | v; f->tcount[2] = f->tdr[2]; return;
-        case 0x26: f->tdr[2] = (f->tdr[2] & 0xFF) | (v << 8); return;
         case MFP_TDDR: f->tdr[3] = (f->tdr[3] & 0xFF00) | v; f->tcount[3] = f->tdr[3]; return;
-        case 0x28: f->tdr[3] = (f->tdr[3] & 0xFF) | (v << 8); return;
-        /* in-service clear (software EOI) */
-        case MFP_ISRA: f->reg[MFP_ISRA] &= ~v; return;
-        case MFP_ISRB: f->reg[MFP_ISRB] &= ~v; mfp_update_irq(m); return;
+        /* in-service / pending clear: written 0 bits clear, 1 bits are ignored */
+        case MFP_ISRA: f->reg[MFP_ISRA] &= v; return;
+        case MFP_ISRB: f->reg[MFP_ISRB] &= v; mfp_update_irq(m); return;
+        case MFP_IPRA: f->reg[MFP_IPRA] &= v; mfp_update_irq(m); return;
+        case MFP_IPRB: f->reg[MFP_IPRB] &= v; mfp_update_irq(m); return;
         default: f->reg[idx] = v; mfp_update_irq(m); return;
     }
 }
@@ -136,7 +139,7 @@ int mfp_iack(Machine *m) {
     uint8_t iera = f->reg[MFP_IERA], ierb = f->reg[MFP_IERB];
     uint8_t imra = f->reg[MFP_IMRA], imrb = f->reg[MFP_IMRB];
     for (int src = 15; src >= 0; src--) {
-        int bit = (src >= 8) ? (7 - (src - 8)) : (7 - src);
+        int bit = src & 7;
         uint8_t ipr = (src >= 8) ? ipra : iprb;
         uint8_t ier = (src >= 8) ? iera : ierb;
         uint8_t imr = (src >= 8) ? imra : imrb;

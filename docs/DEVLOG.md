@@ -160,3 +160,102 @@ mirrored in the Pascal port:
 
 All 37 self-test checks pass; test_emulator_vbl/test_link also pass;
 EmuTOS boots further (pc past 0xE091A8 at 3000 frames).
+
+## 11. EmuTOS 1.3 boots to a stable AES desktop (C + Pascal)
+
+A batch of 68000-core and peripheral fixes (all mirrored in `pascal/`):
+
+- **DIVU/DIVS decode + semantics** (`op_or_div_addx`): the old mask
+  `(op & $00F8) = $00C0` only matched register-direct EAs, so
+  `DIVS.W (xxx).l,D0` (`$81F9`) fell through to the OR path and *wrote* to
+  the divisor address — corrupting the desktop's icon-cell divisors and
+  looping a "Not enough memory" alert. New decode on opmode bits 8-6
+  (`$01C0`): DIVU opmode 011, DIVS opmode 111, both with full EA support,
+  divide-by-zero vector 5, overflow (V set, destination unchanged), C
+  cleared, N from the quotient. DIVS uses the full 32-bit signed dividend
+  (checked against Musashi).
+- **MOVEA affects no flags** (`move_generic`): MOVE to An was clearing V/C
+  and setting N/Z; real 68000 MOVEA touches no flags. Root-caused via a flow
+  trace: `movea.l $16(a7),a2` cleared Z so the AES queue read/write selector
+  `beq` fell into the write path with a zero index → `memcpy` with a
+  negative length sprayed 64KB over BSS → bus-error panic.
+- **Exception/stack semantics**: exception frames always pushed on the SSP
+  (`enter_supervisor_stack`), stacked PC = `insn_pc` for vectors 4/8/10/11,
+  bus error (vector 2) with the 14-byte extended frame raised from latched
+  bus state, RTE returning to user mode restores a7 from the USP, and all
+  user-mode stack ops (JSR/RTS/RTR/BSR/PEA/push) use the live `a[7]`.
+  LINK/UNLK and MOVE to CCR are not privileged on the 68000.
+- **MOVEM mask order corrected**: the register mask is reversed *only* for
+  the predecrement mode; all other modes use bit 0 = D0 .. bit 15 = A7.
+  (This supersedes the note in §9, which had the reversal backwards.)
+- **MFP register map fixed**: registers live at odd addresses from
+  `MFP_BASE = $FFFA00` (was `$FF8900` with even offsets); IPRA/IPRB bit
+  position = source & 7 (was `7 - source`); GPIP data-direction semantics
+  (writes affect output bits only); in-service/pending registers clear on
+  written 0 bits (software EOI); word access at an even address returns
+  $FF in the high byte / lands the low byte on the odd register.
+- **FDC/DMA register model rewritten** to match the ST hardware:
+  `0xFF8606` control/select word, `0xFF8604` data word (sector count when
+  select bit4 set, else the FDC register chosen by A1/A0, or ACSI),
+  `0xFF8609/0B/0D` DMA address bytes; PSG port A (reg 14) selects drive/
+  side (`fdc_set_porta`); type-I commands maintain TRACK0 and never complete
+  on an unconnected drive; force-interrupt (0xD0) is accepted while busy.
+- **Blitter implemented properly** (`src/blitter.c` rewritten): register map
+  per EmuTOS `include/blitter.h`, blit algorithm ported verbatim from
+  EmuTOS `do_blit()` (vdi/vdi_raster.c) plus the HOP stage; y_count consumed
+  so the CPU's `tas` polling cannot re-run a finished blit; done interrupt
+  pulsed deferred on MFP GPIP3. Verified pixel-identical to the no-blitter
+  configuration (blitter-absent bus probe) at f3000/f6000/f12000.
+
+Result: EmuTOS 1.3 boots to a rendered, stable AES desktop — menu bar,
+dither background (byte-exact vs the VDI DITHER table), palette, and drive
+icons. All 5 C test suites pass.
+
+## 12. Desktop icon labels dropped glyphs — the X flag in shifts
+
+Symptom: icon labels rendered with missing characters ("DISK A" → "DI K A",
+"TRASH" → "T A S") even though the VDI was asked to draw the correct strings
+and the font data was correct.
+
+Investigation: logging the VDI TEXT calls showed correct strings/counts;
+rendering the font data offline was perfect; dumping the screen-write trace
+around each TEXT call showed every glyph blit merging correctly *except*
+those whose 6-pixel cell crosses a 16-pixel screen-word boundary (S in
+"DISK A" at x30, R and H in "TRASH") — exactly the missing glyphs. Hooking
+the logic-op merge stubs (`jmp (a5)`/`jmp (a4)` in EmuTOS `vdi_tblit.S`)
+showed the spanning glyphs' plane-0 pass selecting the "clear bits" stub
+(`~(src&mask)&dest`) instead of the "set bits" stub (`(src&mask)|dest`).
+
+Root cause: **`op_shift` never set the X flag for ASL/LSL/ASR/LSR** (both
+the memory-destination and register paths; only ROXL/ROXR set it). Real
+68000 AS/LS shifts set X to the last bit shifted out. EmuTOS's text blit
+selects its per-plane logic-op stub with the idiom
+`lsr.w forecol(a6); addx.w d0,d0` (vdi_tblit.S `plane_loop`) — with X stale,
+the stub-table index was wrong for some planes, so glyph pixels were cleared
+instead of set. The intermittently "red" text seen before the fix was the
+same bug (plane 0 accidentally getting fg=1 while planes 1-3 got fg=0);
+the intended color is TEXTFG=$0F (black on the white label box).
+
+Also fixed while here: DIVS.W now divides the full 32-bit signed register
+(previously only the sign-extended low word) — verified render-neutral for
+EmuTOS. Added four regression tests to `tests/test_m68k.c` (mirrored in
+`pascal/tests/test_m68k.pas`): LSR.W-memory sets X + the lsr/addx chain,
+register shift X semantics (AS/LS set, RO preserves), DIVU/DIVS with
+absolute-long operands + 32-bit dividend + overflow + divide-by-zero
+vector, and MOVEA preserving flags.
+
+Verification: desktop stable at f3000/f6000/f12000 (0 pixels differ),
+blitter vs no-blitter configs byte-identical, "DISK A"/"TRASH"/"PRINTER"
+labels and the menu bar render completely.
+
+Process lessons recorded: (1) probe binaries that link hand-maintained
+instrumented objects (e.g. an `m68k_core` variant exporting the current pc)
+must be **rebuilt after every core edit** — a stale object invalidated
+several probe results this session and sent the investigation in circles;
+(2) manual-step frame labels do not align across probes with different
+start frames, so correlate hooks inside a single probe.
+
+Pascal port: all of the above mirrored in `pascal/src` + `pascal/tests`.
+Note: no `fpc` toolchain is available in the development sandbox, so the
+Pascal side could not be compile-verified here; the C side is fully
+verified (clean build, all suites pass, pixel-verified desktop).

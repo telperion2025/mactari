@@ -47,11 +47,15 @@ begin
   Check(fdc_open_image(m, 0, path) = 0, 'open image');
 
   fd := @m^.fdc;
-  fdc_write(m, $FF8609, 1 shl 3); fdc_write(m, $FF8606, 0);
-  fdc_write(m, $FF8609, 2 shl 3); fdc_write(m, $FF8606, 1);
-  fd^.dma_addr := $4000;
-  fdc_write(m, $FF8609, 0);
-  fdc_write(m, $FF8606, $80);
+  { emulate TOS-style access: select FDC registers via the control word
+    (0xFF8606) and read/write them through the data word (0xFF8604) }
+  fdc_write(m, $FF8606, $82); fdc_write(m, $FF8604, 0);    { track = 0 }
+  fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, 1);    { sector = 1 }
+  fdc_write(m, $FF8609, $00);                               { dma addr high }
+  fdc_write(m, $FF860B, $40);                               { dma addr mid }
+  fdc_write(m, $FF860D, $00);                               { dma addr low }
+  fdc_write(m, $FF8606, $80);                               { select cmd/status }
+  fdc_write(m, $FF8604, $80); { READ SECTOR (single) }
   machine_run(m, 100000);
   Check(bus_read8(m, $4000) = $5A, 'byte0');
   Check(bus_read8(m, $4000 + 511) = $5A, 'byte511');

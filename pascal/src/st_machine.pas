@@ -18,6 +18,14 @@ function  machine_frame_cycles(m: PMachine): LongWord;
 
 implementation
 
+{ CPU interrupt acknowledge: MFP supplies the vector for level 6,
+  other levels use the autovector }
+function machine_iack(m: PMachine; level: Integer): Integer;
+begin
+  if level = 6 then Result := mfp_iack(m)
+  else Result := 24 + level;
+end;
+
 function machine_create(pal: Integer; ram_size: LongWord): PMachine;
 var
   m: PMachine;
@@ -35,7 +43,7 @@ begin
   m^.rom_size := 0;
   m^.log := StdErr;
   m^.cpu.m := m;
-  m^.cpu.iack := nil;
+  m^.cpu.iack := @machine_iack;
   Result := m;
 end;
 

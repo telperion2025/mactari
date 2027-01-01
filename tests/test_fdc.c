@@ -29,14 +29,17 @@ int main(void) {
     machine_reset(m);
     CHECK(fdc_open_image(m, 0, path) == 0);
 
-    /* emulate TOS-style access: select track/sector regs, issue READ SECTOR (0x80),
-       with DMA addr = 0x4000, then let DMA fill memory */
+    /* emulate TOS-style access: select FDC registers via the control word
+       (0xFF8606) and read/write them through the data word (0xFF8604):
+       FDC_TR = 0x82 (track), FDC_SR = 0x84 (sector), FDC_CS = 0x80 (cmd/status) */
     Fdc *fd = &m->fdc;
-    fdc_write(m, 0xFF8609, 1 << 3); fdc_write(m, 0xFF8606, 0);    /* track = 0 */
-    fdc_write(m, 0xFF8609, 2 << 3); fdc_write(m, 0xFF8606, 1);    /* sector = 1 */
-    fd->dma_addr = 0x4000;
-    fdc_write(m, 0xFF8609, 0);                                    /* cmd_sel = 0 */
-    fdc_write(m, 0xFF8606, 0x80); /* READ SECTOR (single) */
+    fdc_write(m, 0xFF8606, 0x82); fdc_write(m, 0xFF8604, 0);    /* track = 0 */
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, 1);    /* sector = 1 */
+    fdc_write(m, 0xFF8609, 0x00);                               /* dma addr high */
+    fdc_write(m, 0xFF860B, 0x40);                               /* dma addr mid */
+    fdc_write(m, 0xFF860D, 0x00);                               /* dma addr low */
+    fdc_write(m, 0xFF8606, 0x80);                               /* select cmd/status */
+    fdc_write(m, 0xFF8604, 0x80); /* READ SECTOR (single) */
     machine_run(m, 100000); /* plenty for 512 bytes * 8 cycles + overhead */
     CHECK(bus_read8(m, 0x4000) == 0x5A);
     CHECK(bus_read8(m, 0x4000 + 511) == 0x5A);

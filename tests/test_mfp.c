@@ -1,4 +1,4 @@
-/* test_mfp.c — MFP timer C 200 Hz test */
+/* test_mfp.c — MFP timer C 200 Hz interrupt test */
 #include "machine.h"
 #include <stdio.h>
 
@@ -7,29 +7,37 @@ static int failures = 0;
 
 int main(void) {
     Machine *m = machine_create(1, 512 * 1024);
-    /* vectors */
-    bus_write32(m, 0, 0x8000);
-    bus_write32(m, 4, 0x1000);
-    uint16_t code[] = { 0x4E73, 0x4E75 }; /* RTE; RTS (unused) */
-    for (int i = 0; i < 2; i++) bus_write16(m, 0x1000 + i * 2, code[i]);
-    /* vector 69 (Timer C) at 0x114 */
-    bus_write32(m, 0x114, 0x1000);
+    bus_write32(m, 0, 0x8000);       /* reset SSP */
+    bus_write32(m, 4, 0x1000);       /* reset PC */
+    bus_write32(m, 0x114, 0x2000);   /* vector 0x45 (Timer C) -> handler */
+
+    /* main program at 0x1000: move.w #$2300,sr (IPL 3); bra.s * */
+    uint16_t prog[] = { 0x46FC, 0x2300, 0x60FE };
+    for (int i = 0; i < 3; i++) bus_write16(m, 0x1000 + i * 2, prog[i]);
+
+    /* handler at 0x2000: addq.l #1,$800 ; move.b #$DF,$FFFA11 (ISRB EOI) ; rte */
+    uint8_t hnd[] = {
+        0x52, 0xB9, 0x00, 0x00, 0x08, 0x00,
+        0x13, 0xFC, 0x00, 0xDF, 0x00, 0xFF, 0xFA, 0x11,
+        0x4E, 0x73
+    };
+    for (unsigned i = 0; i < sizeof hnd; i++) bus_write8(m, 0x2000 + i, hnd[i]);
     machine_reset(m);
 
-    /* configure Timer C: prescale /64 (5) in TCDCR high nibble, delay 192 -> 200 Hz */
-    mfp_write(m, 0xFF8900 + MFP_TCDCR, 0x50);
-    mfp_write(m, 0xFF8900 + MFP_TCDR, 192);
-    mfp_write(m, 0xFF8900 + MFP_IERB, 0x04); /* enable I5 */
-    mfp_write(m, 0xFF8900 + MFP_IMRB, 0x04); /* unmask I5 */
+    mfp_write(m, MFP_BASE + MFP_VR, 0x48);     /* vector base 0x40, software EOI */
+    mfp_write(m, MFP_BASE + MFP_TCDCR, 0x50);  /* Timer C prescale /64 */
+    mfp_write(m, MFP_BASE + MFP_TCDR, 192);   /* 2.4576 MHz / 64 / 192 = 200 Hz */
+    mfp_write(m, MFP_BASE + MFP_IERB, 0x20);  /* enable I5 (bit 5) */
+    mfp_write(m, MFP_BASE + MFP_IMRB, 0x20);  /* unmask I5 */
 
-    /* run ~0.1 s = 802105 cycles; expect ~20 timer C interrupts */
-    machine_run(m, 802105);
-    /* IPRB bit2 (I5) may have been cleared by IACK; count via handler instead */
-    /* handler at 0x1000 is RTE which returns; count frames of execution */
-    CHECK(m->cycles >= 802105);
-    /* At least the pending/enable logic ran without crash; check VR */
-    CHECK((mfp_read(m, 0xFF8900 + MFP_VR) & 0xF0) == 0x40);
+    machine_run(m, 802105); /* ~0.1 s at 8.02105 MHz -> ~20 Timer C interrupts */
+
+    uint32_t count = bus_read32(m, 0x800);
+    CHECK(count >= 15 && count <= 25);
+    CHECK((mfp_read(m, MFP_BASE + MFP_VR) & 0xF0) == 0x40);
+    /* EOI cleared the in-service bit for I5 */
+    CHECK((mfp_read(m, MFP_BASE + MFP_ISRB) & 0x20) == 0);
+    if (failures == 0) printf("test_mfp: ALL PASS (%u timer C interrupts)\n", count);
     machine_destroy(m);
-    if (failures == 0) printf("test_mfp: ALL PASS\n");
     return failures ? 1 : 0;
 }
