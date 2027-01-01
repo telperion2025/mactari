@@ -139,7 +139,7 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 - Mode register (`0xFF8606` write with A1=1... actual decode: `0xFF8606` = FDC access when bit patterns; `0xFF8609` = DMA mode/control).
 - Pin 0xFF8609: bit 8 (0x0100) = A1, bit 1 = DMA direction (0 = FDC→mem write... define: bit 1 = 0 → write sector (DMA writes to RAM), 1 → read), bit 0 = FDC chip select / DMA enable, sector count register at `0xFF8604`... (exact bit layout: DMA mode register bits: 0x0080 = sector count/HD select, 0x0008 = pin A1, 0x0002 = DMA direction, 0x0001 = 0 = FDC selected / DMA enabled).
 - DMA address register: 3 bytes at `0xFF8609/0xFF860B/0xFF860D` (high/mid/low, 24-bit, even addresses only on ST).
-- IRQ from FDC/HDC goes to MFP GPIP5 (MFP source I7, vector `$11C`) — see §8.2. DRQ drives DMA byte transfers, one memory access per 8 CPU cycles (a 512-byte sector ≈ 4096 cycles plus command overhead).
+- IRQ from FDC/HDC goes to MFP GPIP5 (MFP source I7, vector `$11C`) — see §8.2. DRQ drives DMA byte transfers, one memory access per 8 CPU cycles (a 512-byte sector ≈ 4096 cycles plus command overhead). *(Delivered with precise timing — DEVLOG §20: DRQ bytes at 32 µs each (250 kbit/s, ~257 cycles PAL), 300 RPM rotational latency from a free-running index phase, type-I step rates 6/12/2/3 ms plus 15 ms head settle, E-flag pre-delay; a full-track read takes ~1 revolution like real hardware.)*
 
 ### 7.3 Disk image formats
 - `.ST` (raw sector image, 9 sectors/track, 80 tracks, 1–2 sides) — **done**, read/write
@@ -274,7 +274,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 ## 17. Open Questions / Risks
 
 - The MFP vector table in §8.2 is pinned to the canonical assignments and cross-checked against Hatari/TOS, but should still be re-validated on real hardware or against a reference emulator during M5 — highest residual risk for boot correctness.
-- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6.
+- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6. *(Precise FDC timing delivered — DEVLOG §20; `.STX` container support itself remains open.)*
 - High-res mono mode requires separate 71 Hz output path or host-side mode switch. *(Done — DEVLOG §19: `--mono` selects the 71 Hz high-res mode: GPIP7 mono detect, 224 cycles/line x 501 lines, 640x400 1bpp rendering; EmuTOS boots its mono desktop.)*
 - RTC (RP5C01) presence varies by board revision; make optional.
 
@@ -317,8 +317,9 @@ EmuTOS 1.3 boots to a byte-identical AES
 desktop on both the C
 and Pascal implementations. Remaining open: the windowed/fullscreen GUI
 frontend with host audio (spec §13, needs a display toolkit decision),
-`.STX` copy protection and precise FDC timing (§17), high-res mono
-71 Hz output path, and the TOS 1.00–1.06 ROM matrix (ROMs unavailable).
+`.STX` copy protection (§17; precise FDC timing delivered — DEVLOG §20),
+high-res mono 71 Hz output path, and the TOS 1.00–1.06 ROM matrix (ROMs
+unavailable).
 
 ## Appendix A: Clock frequencies (PAL)
 
