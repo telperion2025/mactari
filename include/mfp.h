@@ -30,7 +30,21 @@ typedef struct Mfp {
     int     rx_full;           /* receiver buffer holds an unread byte */
     int     tx_pending;        /* a transmitted byte is in flight */
     uint8_t tx_data;           /* byte being transmitted */
-    double  tx_timer;          /* MFP clocks until the tx byte completes */
+    double  tx_timer;          /* legacy mode: MFP clocks until tx completes */
+    /* baud-accurate mode (Timer D bit clock; see mfp.c): when timer D runs
+     * in delay mode, chars are clocked out/in bit by bit — usart_div counts
+     * timer D expiries toward one bit time (16 per bit when UCR bit7 = /16),
+     * tx_bits/rx_bits count bit times toward tx_bits_needed/rx_bits_needed
+     * (derived from the UCR format).  When timer D is stopped the legacy
+     * fixed char time (tx_timer) is used instead. */
+    int     tx_bitmode;        /* 1 = tx clocked by the timer D bit clock */
+    int     tx_bits;
+    int     tx_bits_needed;
+    int     usart_div;         /* timer D expiries accumulated toward 1 bit */
+    int     rx_pend;           /* host byte on the wire, not yet landed */
+    int     rx_bits;
+    int     rx_bits_needed;
+    uint8_t rx_pend_data;
 } Mfp;
 
 struct Machine;
@@ -70,9 +84,10 @@ void serial_rx_push(struct Machine *m, uint8_t byte);
 #define MFP_TSR_ENABLE    0x01   /* bit0: transmitter enable (writable) */
 #define MFP_TSR_EMPTY     0x80   /* bit7: transmit buffer empty */
 
-/* Stub character time: one byte every ~1 ms (approx 9600 baud 8N1 at
- * 8 MHz).  The real baud rate follows Timer D / the UCR clock-divide
- * bit; the stub uses a fixed delay (spec 12 "minimal viable"). */
+/* Stub character time (legacy fallback when timer D is not running):
+ * one byte every ~1 ms (approx 9600 baud 8N1 at 8 MHz).  When the guest
+ * programs timer D (like TOS Rsconf does), the USART is clocked bit by
+ * bit from timer D expiries instead — baud-accurate (see mfp.c). */
 #define SERIAL_CHAR_CPU_CYCLES  8192.0
 /* Host rx-file poll interval (~2 ms of emulated time) */
 #define SERIAL_POLL_CPU_CYCLES  16384.0
