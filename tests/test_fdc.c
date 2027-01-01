@@ -19,7 +19,115 @@ static void fdc_read_sector(Machine *m, int porta, int track, int sector, int dm
     fdc_write(m, 0xFF8606, 0x82); fdc_write(m, 0xFF8604, track);
     fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, sector);
     fdc_write(m, 0xFF8606, 0x80); fdc_write(m, 0xFF8604, 0x80);
-    machine_run(m, 100000);
+    /* precise timing: rotational latency up to one revolution (~1.6M
+       cycles) + 512 bytes at 32 us/byte (~257 cycles each) + slack */
+    machine_run(m, 3000000);
+}
+
+
+/* ---- precise FDC timing (DEVLOG §20) ---- */
+/* issue a command and run until the FDC IRQ fires; returns cycles used */
+static uint64_t cmd_wait_irq(Machine *m, uint8_t cmd, uint64_t guard) {
+    uint64_t t0;
+    m->fdc.irq = 0;
+    fdc_write(m, 0xFF8606, 0x80);
+    fdc_write(m, 0xFF8604, cmd);
+    t0 = m->cycles;
+    while (!m->fdc.irq && m->cycles - t0 < guard)
+        machine_run(m, 256);
+    return m->cycles - t0;
+}
+
+static void test_precise_timing(void) {
+    const char *path = "/tmp/test_fdc_timing.st";
+    FILE *f = fopen(path, "wb");
+    uint8_t sector[512];
+    uint8_t zero[512] = { 0 };
+    Machine *m;
+    uint64_t t1, t9, t_seek, t_v, t_e, t_empty, rev = 1604210; /* 200 ms PAL */
+    int found, i, idx;
+
+    memset(sector, 0x5A, sizeof sector);
+    for (long i2 = 0; i2 < 80 * 9; i2++)
+        fwrite(i2 < 9 ? sector : zero, 1, 512, f);
+    fclose(f);
+
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * */
+    machine_reset(m);
+    CHECK(fdc_open_image(m, 0, path) == 0);
+    fdc_set_porta(m, 0x01); /* drive A side 0 */
+    fdc_write(m, 0xFF8609, 0x00);
+    fdc_write(m, 0xFF860B, 0x40);
+    fdc_write(m, 0xFF860D, 0x00);
+    fdc_write(m, 0xFF8606, 0x82); fdc_write(m, 0xFF8604, 0); /* track 0 */
+
+    /* 1. 32 us/byte transfer floor: sector 1 near the index pulse.
+       512 bytes x 257 cycles = 131584 (old model: 4096). */
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, 1);
+    t1 = cmd_wait_irq(m, 0x80, 3000000);
+    CHECK(t1 >= 512 * 257);
+    CHECK(t1 < rev / 2); /* sector 1 is at the index: no long wait */
+
+    /* 2. rotational latency: sector 9 (target 8/9 rev) takes much longer */
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, 9);
+    t9 = cmd_wait_irq(m, 0x80, 4000000);
+    CHECK(t9 > t1 + rev / 2);
+    CHECK(t9 < 2 * rev);
+
+    /* 3. E flag (bit 4) adds the 15 ms pre-execution delay */
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, 1);
+    t_e = cmd_wait_irq(m, 0x90, 4000000);
+    CHECK(t_e >= 512 * 257 + 120000); /* transfer + 15 ms */
+
+    /* 4. type-I seek timing with media: 10 tracks at rate 3 (3 ms) */
+    fdc_write(m, 0xFF8606, 0x86); fdc_write(m, 0xFF8604, 10); /* data = 10 */
+    m->fdc.irq = 0;
+    fdc_write(m, 0xFF8606, 0x80);
+    fdc_write(m, 0xFF8604, 0x13); /* seek, rate bits 3 = 3 ms/track */
+    CHECK(m->fdc.track == 10);      /* track register updates immediately */
+    CHECK(m->fdc.irq == 0);         /* but the IRQ waits for the head */
+    {
+        uint64_t t0 = m->cycles;
+        while (!m->fdc.irq && m->cycles - t0 < 1000000)
+            machine_run(m, 256);
+        t_seek = m->cycles - t0;
+    }
+    CHECK(t_seek >= 200000 && t_seek <= 300000); /* 10 x 3 ms = 30 ms */
+
+    /* 5. verify flag (bit 2) adds the 15 ms head settle */
+    fdc_write(m, 0xFF8606, 0x86); fdc_write(m, 0xFF8604, 11); /* data = 11 */
+    m->fdc.irq = 0;
+    fdc_write(m, 0xFF8606, 0x80);
+    fdc_write(m, 0xFF8604, 0x17); /* seek + verify, rate 3 */
+    {
+        uint64_t t0 = m->cycles;
+        while (!m->fdc.irq && m->cycles - t0 < 1000000)
+            machine_run(m, 256);
+        t_v = m->cycles - t0;
+    }
+    CHECK(t_v >= 120000 && t_v <= 170000); /* 1 x 3 ms + 15 ms = 18 ms */
+
+    /* 6. no media: legacy instant completion (protects boot goldens) */
+    CHECK(fdc_eject_image(m, 0) == 0);
+    fdc_write(m, 0xFF8606, 0x86); fdc_write(m, 0xFF8604, 5);
+    t_empty = cmd_wait_irq(m, 0x13, 100000);
+    CHECK(t_empty < 10000);
+
+    /* 7. index pulse: one DBG_EV_FDC_INDEX per 200 ms revolution */
+    m->dbg_log_enabled = 1;
+    machine_run(m, rev + rev / 2);
+    found = 0;
+    for (i = 0; i < m->dbg_log_count; i++) {
+        idx = (m->dbg_log_head - m->dbg_log_count + i + DBG_LOG_N) % DBG_LOG_N;
+        if (m->dbg_log_type[idx] == DBG_EV_FDC_INDEX) found++;
+    }
+    CHECK(found >= 1 && found <= 3);
+
+    machine_destroy(m);
+    remove(path);
 }
 
 int main(void) {
@@ -39,8 +147,7 @@ int main(void) {
     Machine *m = machine_create(1, 512 * 1024);
     bus_write32(m, 0, 0x8000);
     bus_write32(m, 4, 0x1000);
-    uint16_t nop[] = { 0x4E71 };
-    bus_write16(m, 0x1000, nop[0]);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * — spin while the FDC works */
     machine_reset(m);
     CHECK(fdc_open_image(m, 0, path) == 0);
 
@@ -55,7 +162,7 @@ int main(void) {
     fdc_write(m, 0xFF860D, 0x00);                               /* dma addr low */
     fdc_write(m, 0xFF8606, 0x80);                               /* select cmd/status */
     fdc_write(m, 0xFF8604, 0x80); /* READ SECTOR (single) */
-    machine_run(m, 100000); /* plenty for 512 bytes * 8 cycles + overhead */
+    machine_run(m, 3000000); /* rotational latency + 512 bytes at 32 us/byte */
     CHECK(bus_read8(m, 0x4000) == 0x5A);
     CHECK(bus_read8(m, 0x4000 + 511) == 0x5A);
     CHECK(fd->irq == 1);
@@ -188,6 +295,8 @@ int main(void) {
         }
         remove(mpath);
     }
+
+    test_precise_timing();
 
     machine_destroy(m);
     remove(path);
