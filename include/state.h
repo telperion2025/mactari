@@ -14,6 +14,12 @@
  *   - FDC/ACSI images are saved as file name + current file position and
  *     re-opened on load; if the file cannot be re-opened the drive is
  *     marked not present
+ *   - v2 appends a USART (RS-232) tail after the event queue: rsr, tsr,
+ *     rx_data, rx_full, tx_pending, tx_data (u32 each) + tx_timer (u64
+ *     double bits).  v2 readers accept v1 files (USART defaults: rsr=0,
+ *     tsr=buffer-empty, no pending tx/rx); v1 readers reject v2 files.
+ *   - RS-232 host bridge fields (serial_tx/serial_rx_file/...) are host
+ *     state, NOT serialized; they survive a load in the target machine.
  */
 #ifndef STATE_H
 #define STATE_H
@@ -22,7 +28,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define STATE_VERSION 1
+#define STATE_VERSION 2
 
 /* exact serialized size in bytes */
 size_t   machine_state_size(Machine *m);

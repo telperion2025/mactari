@@ -77,6 +77,12 @@ static int hconfig_set(HostConfig *c, const char *key, const char *val) {
     else if (!strcmp(key, "audio")) copy_path(c->audio, val);
     else if (!strcmp(key, "save_state")) copy_path(c->save_state, val);
     else if (!strcmp(key, "load_state")) copy_path(c->load_state, val);
+    else if (!strcmp(key, "serial_tx")) copy_path(c->serial_tx, val);
+    else if (!strcmp(key, "serial_rx")) copy_path(c->serial_rx, val);
+    else if (!strcmp(key, "serial_loopback")) {
+        if (parse_bool(val, &b) != 0) return -1;
+        c->serial_loopback = b;
+    }
     else if (!strcmp(key, "debug")) {
         if (parse_bool(val, &b) != 0) return -1;
         c->debug = b;
@@ -172,6 +178,9 @@ int hconfig_parse_args(HostConfig *c, int argc, char **argv) {
         else if (!strcmp(argv[i], "--audio") && i + 1 < argc) copy_path(c->audio, argv[++i]);
         else if (!strcmp(argv[i], "--save-state") && i + 1 < argc) copy_path(c->save_state, argv[++i]);
         else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) copy_path(c->load_state, argv[++i]);
+        else if (!strcmp(argv[i], "--serial-tx") && i + 1 < argc) copy_path(c->serial_tx, argv[++i]);
+        else if (!strcmp(argv[i], "--serial-rx") && i + 1 < argc) copy_path(c->serial_rx, argv[++i]);
+        else if (!strcmp(argv[i], "--serial-loopback")) c->serial_loopback = 1;
         else if (!strcmp(argv[i], "--debug")) c->debug = 1;
         else if (!strcmp(argv[i], "--trace")) { } /* accepted, no-op */
         else if (!strcmp(argv[i], "--realtime")) c->realtime = 1;

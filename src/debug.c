@@ -184,6 +184,9 @@ static void dbg_cmd_viewer(Machine *m) {
     printf("     tcount: A=%d B=%d C=%d D=%d  psc: %d %d %d %d\n",
            f->tcount[0], f->tcount[1], f->tcount[2], f->tcount[3],
            f->psc[0], f->psc[1], f->psc[2], f->psc[3]);
+    printf("     USART: UCR=%02X RSR=%02X TSR=%02X rx_full=%d tx_pending=%d loopback=%d\n",
+           f->reg[MFP_UCR], f->rsr, f->tsr, f->rx_full, f->tx_pending,
+           m->serial_loopback);
     printf("Shifter: res=%d base=%06X line=%d cic=%d frame=%d vbl_pending=%d mono=%d\n",
            s->resolution, s->base, s->line, s->cycle_in_line, s->frame,
            s->vbl_pending, s->mono);
@@ -236,6 +239,8 @@ static void dbg_help(void) {
            "  disk               show floppy A/B + hd status\n"
            "  disk <a|b> <file>  insert floppy image at runtime\n"
            "  eject <a|b>        eject floppy at runtime\n"
+           "  serial             show USART (RS-232) status\n"
+           "  serial send <hex>  inject host->ST bytes (e.g. serial send 41 42 0D)\n"
            "  q                  quit\n");
 }
 
@@ -350,6 +355,35 @@ void dbg_repl(Machine *m) {
             int drive = arg1[0] - 'a';
             if (fdc_eject_image(m, drive) == 0) printf("drive %s: ejected\n", arg1);
             else printf("drive %s: eject failed\n", arg1);
+        }
+        else if (!strcmp(cmd, "serial") && nargs >= 2 && !strcmp(arg1, "send")) {
+            /* inject host->ST bytes: hex pairs anywhere after "send" */
+            char *p = line;
+            int sent = 0;
+            while (*p) {
+                char *end;
+                long v;
+                while (*p == ' ' || *p == '\t') p++;
+                if (!*p || *p == '\n' || *p == '\r') break;
+                v = strtol(p, &end, 16);
+                if (end == p) { /* skip non-hex token (e.g. "serial"/"send") */
+                    while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
+                    continue;
+                }
+                if (v < 0 || v > 255) { printf("byte out of range: %ld\n", v); break; }
+                serial_rx_push(m, (uint8_t)v);
+                sent++;
+                p = end;
+            }
+            printf("sent %d byte(s) to the ST receiver\n", sent);
+        }
+        else if (!strcmp(cmd, "serial")) {
+            Mfp *f = &m->mfp;
+            printf("USART: UCR=%02X RSR=%02X TSR=%02X rx_full=%d rx_data=%02X "
+                   "tx_pending=%d tx_data=%02X loopback=%d rx_file=%s\n",
+                   f->reg[MFP_UCR], f->rsr, f->tsr, f->rx_full, f->rx_data,
+                   f->tx_pending, f->tx_data, m->serial_loopback,
+                   m->serial_rx_file ? "open" : "(none)");
         }
         else printf("unknown command '%s' ('h' for help)\n", cmd);
     }
