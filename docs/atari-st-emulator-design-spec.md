@@ -155,7 +155,7 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 ### 8.1 MFP features to emulate
 - 4 timers (A, B in event-count mode; C, D in delay mode), prescalers 1/4…1/200, data registers, interrupt enable/mask/pending registers (IERA/IERB, IPRA/IPRB, IMRA/IMRB, ISRA/ISRB), vector register (TOS sets base `$40` → vectors 64–79), in-service register.
 - GPIP port (8 bits) with per-bit edge/level sensitivity where used.
-- USART: RS-232 transmit/receive with Timer D baud rate; minimal viable: loopback/passthrough to host serial or file.
+- USART: RS-232 transmit/receive with Timer D baud rate; minimal viable: loopback/passthrough to host serial or file. *(Delivered as the minimal-viable stub — DEVLOG §17: UCR/RSR/TSR/UDR semantics with RSR/TSR bit-0 enable bits, buffer full/empty + overrun status, I10/I11/I12 interrupts, fixed ~1 ms character time, and a host bridge: `--serial-tx`/`--serial-rx` files, `--serial-loopback`, `serial_rx_push()` API + debugger `serial send`. Baud-accurate Timer D clocking not modelled yet.)*
 
 ### 8.2 Canonical ST interrupt assignments
 
@@ -265,7 +265,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 2. **M2 – Video:** Shifter low/mid/high res rendering; desktop visible; VBL timing correct.
 3. **M3 – Input + sound:** IKBD keyboard/mouse; YM2149 audio; joystick.
 4. **M4 – Storage:** WD1772 + DMA with `.ST`/`.MSA`; TOS reads/writes floppy; ACSI hard disk image boots. *(Done: `.ST` read/write, `.MSA` read-only with RLE decode — PR #9; ACSI stub.)*
-5. **M5 – Interrupts/timers polished:** MFP timers exact; 200 Hz; RS-232 stub; Blitter.
+5. **M5 – Interrupts/timers polished:** MFP timers exact; 200 Hz; RS-232 stub; Blitter. *(RS-232 USART delivered as the spec §8.1 minimal-viable stub with host bridge — DEVLOG §17; save-state format v2.)*
 6. **M6 – Compatibility:** run target game/demo suite; fix timing; save states; debugger.
 7. **M7 – Release polish:** config UI, fullscreen, warp mode, docs. *(Delivered headless: config file + CLI, realtime/warp pacing, runtime disk UI, scaled PPM output, docs — DEVLOG §15. The windowed/fullscreen GUI frontend is deferred pending a display toolkit decision.)*
 
@@ -309,12 +309,17 @@ master). M7 added (headless scope, DEVLOG §15): `--config FILE`
 configuration with defaults < file < CLI precedence, `--realtime`/
 `--warp` frame pacing with dynamic cycle budget, `--scale N` integer
 PPM upscale, and runtime floppy insert/eject via `fdc_eject_image()` +
-debugger REPL disk commands. EmuTOS 1.3 boots to a byte-identical AES
+debugger REPL disk commands. The M5 RS-232 gap is closed (DEVLOG §17):
+the MFP USART is implemented with a host serial bridge (`--serial-tx`/
+`--serial-rx`/`--serial-loopback`, debugger `serial` commands) and
+save-state format v2 carries the USART state (v1 files still load).
+EmuTOS 1.3 boots to a byte-identical AES
 desktop on both the C
 and Pascal implementations. Remaining open: the windowed/fullscreen GUI
 frontend with host audio (spec §13, needs a display toolkit decision),
 `.STX` copy protection and precise FDC timing (§17), high-res mono
-71 Hz output path, and the TOS 1.00–1.06 ROM matrix (ROMs unavailable).
+71 Hz output path, baud-accurate USART clocking (Timer D), and the TOS
+1.00–1.06 ROM matrix (ROMs unavailable).
 
 ## Appendix A: Clock frequencies (PAL)
 
