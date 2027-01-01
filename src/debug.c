@@ -233,6 +233,9 @@ static void dbg_help(void) {
            "  sym <file>         load symbols (asm68k --sym output)\n"
            "  state save <file>  save snapshot\n"
            "  state load <file>  restore snapshot (rewind)\n"
+           "  disk               show floppy A/B + hd status\n"
+           "  disk <a|b> <file>  insert floppy image at runtime\n"
+           "  eject <a|b>        eject floppy at runtime\n"
            "  q                  quit\n");
 }
 
@@ -326,6 +329,27 @@ void dbg_repl(Machine *m) {
                 printf("state loaded from %s (pc=%06X)\n", arg2, m->cpu.pc);
             else
                 printf("load failed\n");
+        }
+        else if (!strcmp(cmd, "disk") && nargs >= 3 &&
+                 (!strcmp(arg1, "a") || !strcmp(arg1, "b"))) {
+            int drive = arg1[0] - 'a';
+            if (fdc_open_image(m, drive, arg2) == 0)
+                printf("drive %s: inserted %s\n", arg1, arg2);
+            else
+                printf("drive %s: cannot open %s\n", arg1, arg2);
+        }
+        else if (!strcmp(cmd, "disk")) {
+            int d;
+            for (d = 0; d < 2; d++)
+                printf("drive %c: %s\n", 'a' + d,
+                       m->fdc.present[d] ? m->fdc.img_name[d] : "(empty)");
+            printf("hd: %s\n", m->fdc.hd_name[0] ? m->fdc.hd_name : "(none)");
+        }
+        else if (!strcmp(cmd, "eject") && nargs >= 2 &&
+                 (!strcmp(arg1, "a") || !strcmp(arg1, "b"))) {
+            int drive = arg1[0] - 'a';
+            if (fdc_eject_image(m, drive) == 0) printf("drive %s: ejected\n", arg1);
+            else printf("drive %s: eject failed\n", arg1);
         }
         else printf("unknown command '%s' ('h' for help)\n", cmd);
     }

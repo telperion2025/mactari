@@ -219,6 +219,64 @@ static void test_repl_script(void) {
     machine_destroy(m);
 }
 
+static void test_repl_disk(void) {
+    Machine *m = mk();
+    uint16_t code[] = { 0x60FE };           /* BRA.S * */
+    FILE *f;
+    int saved_out, saved_in;
+    char buf[4096];
+    size_t n;
+    uint8_t zero[512] = { 0 };
+    load(m, 0x1000, code, 1);
+    boot(m, 0x8000, 0x1000);
+
+    f = fopen("/tmp/test_debug_disk.st", "wb");
+    for (int i = 0; i < 80 * 1 * 9; i++) fwrite(zero, 1, 512, f);
+    fclose(f);
+
+    f = fopen("/tmp/test_debug_disk_script.txt", "w");
+    fputs("disk\n"
+          "disk a /tmp/test_debug_disk.st\n"
+          "disk\n"
+          "eject a\n"
+          "disk\n"
+          "disk a /nonexistent.st\n"
+          "q\n", f);
+    fclose(f);
+
+    fflush(stdout);
+    saved_out = dup(1);
+    saved_in = dup(0);
+    f = fopen("/tmp/test_debug_disk_out.txt", "w");
+    dup2(fileno(f), 1);
+    freopen("/tmp/test_debug_disk_script.txt", "r", stdin);
+    dbg_repl(m);
+    fflush(stdout);
+    dup2(saved_out, 1);
+    dup2(saved_in, 0);
+    close(saved_out);
+    close(saved_in);
+    fclose(f);
+
+    f = fopen("/tmp/test_debug_disk_out.txt", "r");
+    n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = 0;
+    fclose(f);
+
+    CHECK(strstr(buf, "drive a: (empty)") != NULL);         /* before insert */
+    CHECK(strstr(buf, "hd: (none)") != NULL);
+    CHECK(strstr(buf, "drive a: inserted /tmp/test_debug_disk.st") != NULL);
+    CHECK(strstr(buf, "drive a: /tmp/test_debug_disk.st") != NULL); /* status */
+    CHECK(strstr(buf, "drive a: ejected") != NULL);
+    CHECK(strstr(buf, "drive a: cannot open /nonexistent.st") != NULL);
+    CHECK(m->fdc.present[0] == 0);                          /* ejected at end */
+    CHECK(m->fdc.present[1] == 0);
+    machine_destroy(m);
+    remove("/tmp/test_debug_disk.st");
+    remove("/tmp/test_debug_disk_script.txt");
+    remove("/tmp/test_debug_disk_out.txt");
+}
+
 int main(void) {
     test_breakpoint_core();
     test_exception_break();
@@ -226,6 +284,7 @@ int main(void) {
     test_machine_step_equivalence();
     test_disasm();
     test_repl_script();
+    test_repl_disk();
     if (failures == 0) printf("test_debug: ALL PASS\n");
     return failures ? 1 : 0;
 }
