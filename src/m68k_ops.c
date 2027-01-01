@@ -625,11 +625,13 @@ static void op_misc(M68k *c, uint16_t op) {
         c->pc = target;
         return;
     }
-    /* CHK.W <ea>,Dn : 0100 ddd 100 mmm rrr (bits 8-6 = 100; 68000 has no
-       CHK.L — ss=111 is LEA, handled below) */
+    /* CHK.W <ea>,Dn : 0100 ddd 110 mmm rrr (bits 8-6 = 110, base $4180 —
+       verified against Musashi; $4100-base is 68020+ CHK.L, not 68000).
+       Previously masked at $4100, which made real CHK.W opcodes fall
+       through to NEGX.L — found by disassembler round-trip validation. */
     {
         int m7 = (op >> 3) & 7, r7 = op & 7;
-        if ((op & 0xF1C0) == 0x4100) {
+        if ((op & 0xF1C0) == 0x4180) {
             int dn = (op >> 9) & 7;
             Ea e = EA(m7, r7, 2);
             int32_t sv = (int32_t)(int16_t)m68k_ea_read(c, &e, 2);

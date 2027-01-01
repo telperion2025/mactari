@@ -11,16 +11,60 @@ uses
 procedure usage(const prog: string);
 begin
   WriteLn(StdErr,
-    'usage: ' + prog + ' [-c] [-O] [-o out] [-l list.txt] [-I incdir] file.s' + LineEnding +
+    'usage: ' + prog + ' [-c] [-O] [-o out] [-l list.txt] [-s sym.txt] [-I incdir] file.s' + LineEnding +
     '  -c        object mode: emit a relocatable .o68 for ld68k' + LineEnding +
     '  -O        optimize: relax branches to .s when they fit' + LineEnding +
     '  -o FILE   output file (default: input name with .bin, or .o68 with -c)' + LineEnding +
     '  -l FILE   write a listing file' + LineEnding +
+    '  -s FILE   write a symbol file ("ADDR NAME" lines, sorted; consumed' + LineEnding +
+    '            by the emulator debugger''s sym command)' + LineEnding +
     '  -I DIR    add an include search directory');
+end;
+
+{ write "ADDR NAME" lines sorted by (value, name) so the C and Pascal
+  assemblers produce byte-identical files regardless of hash layout }
+function write_symfile(const path: string; const st: SymTab): Integer;
+var
+  f: TextFile;
+  idx: array of Integer;
+  i, j, n: Integer;
+  tmp: Integer;
+begin
+  n := 0;
+  SetLength(idx, st.count);
+  for i := 0 to Integer(st.cap) - 1 do
+    if (st.slots[i].name <> '') and (st.slots[i].defined <> 0) then
+    begin
+      idx[n] := i;
+      Inc(n);
+    end;
+  { insertion sort by (value, name) — symbol counts are small }
+  for i := 1 to n - 1 do
+  begin
+    tmp := idx[i];
+    j := i - 1;
+    while (j >= 0) and
+          ((st.slots[idx[j]].value > st.slots[tmp].value) or
+           ((st.slots[idx[j]].value = st.slots[tmp].value) and
+            (st.slots[idx[j]].name > st.slots[tmp].name))) do
+    begin
+      idx[j + 1] := idx[j];
+      Dec(j);
+    end;
+    idx[j + 1] := tmp;
+  end;
+  Assign(f, path);
+  {$I-} Rewrite(f); {$I+}
+  if IOResult <> 0 then Exit(-1);
+  for i := 0 to n - 1 do
+    WriteLn(f, IntToHex(QWord(st.slots[idx[i]].value), 1), ' ', st.slots[idx[i]].name);
+  Close(f);
+  Result := 0;
 end;
 
 var
   out_, list_, input, incdir: string;
+  symfile: string;
   outbuf: string;
   dot: Integer;
   objmode, optimize: Integer;
@@ -30,7 +74,7 @@ var
   f: File;
   wrc: Integer;
 begin
-  out_ := ''; list_ := ''; input := ''; incdir := '';
+  out_ := ''; list_ := ''; input := ''; incdir := ''; symfile := '';
   objmode := 0; optimize := 0;
 
   i := 1;
@@ -39,6 +83,7 @@ begin
     arg := ParamStr(i);
     if (arg = '-o') and (i + 1 <= ParamCount) then begin Inc(i); out_ := ParamStr(i); end
     else if (arg = '-l') and (i + 1 <= ParamCount) then begin Inc(i); list_ := ParamStr(i); end
+    else if ((arg = '-s') or (arg = '--sym')) and (i + 1 <= ParamCount) then begin Inc(i); symfile := ParamStr(i); end
     else if (arg = '-I') and (i + 1 <= ParamCount) then begin Inc(i); incdir := ParamStr(i); end
     else if arg = '-c' then objmode := 1
     else if arg = '-O' then optimize := 1
@@ -108,6 +153,19 @@ begin
     WriteLn(StdErr, 'asm68k: ' + input + ' -> ' + out_ + ' (' +
       IntToStr(a.img.size) + ' bytes at $' + IntToHex(a.img.base, 6) + ', ' +
       IntToStr(a.prev.count) + ' symbols)');
+
+  if symfile <> '' then
+  begin
+    if write_symfile(symfile, a.prev) <> 0 then
+    begin
+      WriteLn(StdErr, 'asm68k: cannot write symbol file ', symfile);
+      if a.listing_open then Close(a.listing);
+      asm_free(a);
+      Halt(1);
+    end;
+    WriteLn(StdErr, 'asm68k: ' + input + ' -> ' + symfile + ' (' +
+      IntToStr(a.prev.count) + ' symbols)');
+  end;
 
   if a.listing_open then Close(a.listing);
   asm_free(a);

@@ -1,58 +1,64 @@
 /* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
-/* main.c — headless host: load flat binary, run frames, dump PPM framebuffer */
+/* main.c — headless host: load flat binary/ROM, run frames (warp or
+ * realtime-paced), dump scaled PPM framebuffer and raw audio.
+ * Configuration: defaults < --config FILE < CLI args (see host.h). */
 #include "machine.h"
+#include "state.h"
+#include "host.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 static void usage(const char *p) {
     fprintf(stderr,
-        "usage: %s [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]\n"
+        "usage: %s [--config FILE] [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]\n"
         "          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]\n"
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
-        "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n", p);
+        "          [--save-state FILE] [--load-state FILE] [--debug]\n"
+        "          [--serial-tx FILE] [--serial-rx FILE] [--serial-loopback]\n"
+        "          [--realtime|--warp] [--scale N]\n"
+        "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n"
+        "config file: key=value lines (# comments); keys match long options without '--'\n"
+        "precedence: defaults < config file < command line\n", p);
 }
 
 static int frame_count;
 static FILE *g_audio;
+static FILE *g_serial_tx;
 static void on_frame(Machine *m) { frame_count++; }
 static void on_audio(Machine *m, const int16_t *buf, int n) {
     (void)m;
     if (g_audio) fwrite(buf, sizeof(int16_t), n, g_audio);
 }
+static void on_serial_tx(Machine *m, uint8_t byte) {
+    (void)m;
+    if (g_serial_tx) { fputc(byte, g_serial_tx); fflush(g_serial_tx); }
+}
 
 int main(int argc, char **argv) {
-    int pal = 1;
-    uint32_t ram = 1024 * 1024;
-    const char *rom = NULL, *bin = NULL, *ppm = NULL, *audio = NULL;
-    const char *fl0 = NULL, *fl1 = NULL, *hd = NULL;
-    uint32_t load_addr = 0;
-    long frames = 5, cycles = 0, bench = 0;
+    HostConfig cfg;
+    Machine *m;
+    double cpu_hz, frame_seconds;
 
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--pal")) pal = 1;
-        else if (!strcmp(argv[i], "--ntsc")) pal = 0;
-        else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram = (uint32_t)atoi(argv[++i]) * 1024;
-        else if (!strcmp(argv[i], "--rom") && i + 1 < argc) rom = argv[++i];
-        else if (!strcmp(argv[i], "--bin") && i + 1 < argc) bin = argv[++i];
-        else if (!strcmp(argv[i], "--load") && i + 1 < argc) load_addr = (uint32_t)strtoul(argv[++i], NULL, 0);
-        else if (!strcmp(argv[i], "--floppy0") && i + 1 < argc) fl0 = argv[++i];
-        else if (!strcmp(argv[i], "--floppy1") && i + 1 < argc) fl1 = argv[++i];
-        else if (!strcmp(argv[i], "--hd") && i + 1 < argc) hd = argv[++i];
-        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atol(argv[++i]);
-        else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) cycles = atol(argv[++i]);
-        else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
-        else if (!strcmp(argv[i], "--audio") && i + 1 < argc) audio = argv[++i];
-        else if (!strcmp(argv[i], "--trace")) { }
-        else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atol(argv[++i]);
-        else { usage(argv[0]); return 1; }
+    hconfig_defaults(&cfg);
+    if (hconfig_parse_args(&cfg, argc, argv) != 0) {
+        usage(argv[0]);
+        return 1;
     }
 
-    Machine *m = machine_create(pal, ram);
+    m = machine_create(cfg.pal, cfg.ram_kb * 1024);
     m->frame_done = on_frame;
 
-    if (rom) {
-        FILE *f = fopen(rom, "rb");
+    if (cfg.load_state[0]) {
+        /* resume from a snapshot: the state carries ROM, RAM and all
+           device state, so no rom/bin/floppy options are applied */
+        if (machine_load_state(m, cfg.load_state) != 0) {
+            fprintf(stderr, "cannot load state %s\n", cfg.load_state);
+            return 1;
+        }
+    } else {
+    if (cfg.rom[0]) {
+        FILE *f = fopen(cfg.rom, "rb");
         if (!f) { perror("rom"); return 1; }
         m->rom_size = (uint32_t)fread(m->rom, 1, ROM_SIZE, f);
         fclose(f);
@@ -61,67 +67,106 @@ int main(int argc, char **argv) {
         m->rom_base = (m->rom_size > 200000) ? 0xE00000 : 0xFC0000;
         fprintf(stderr, "rom: %u bytes at %06X\n", m->rom_size, m->rom_base);
     }
-    if (bin) {
-        FILE *f = fopen(bin, "rb");
+    if (cfg.bin[0]) {
+        FILE *f = fopen(cfg.bin, "rb");
+        long sz;
         if (!f) { perror("bin"); return 1; }
-        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-        if ((long)load_addr + sz > (long)ram) { fprintf(stderr, "bin too large\n"); return 1; }
-        fread(m->ram + load_addr, 1, sz, f);
+        fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET);
+        if ((long)cfg.load_addr + sz > (long)(cfg.ram_kb * 1024)) { fprintf(stderr, "bin too large\n"); return 1; }
+        fread(m->ram + cfg.load_addr, 1, sz, f);
         fclose(f);
-        /* if no ROM, set reset vectors from loaded binary */
-        if (!m->rom_loaded) {
-            uint32_t ssp = bus_read32(m, 0);
-            uint32_t pc = bus_read32(m, 4);
-            (void)ssp; (void)pc;
-        }
     }
-    if (fl0) fdc_open_image(m, 0, fl0);
-    if (fl1) fdc_open_image(m, 1, fl1);
-    if (hd) fdc_open_hd(m, hd);
+    if (cfg.floppy0[0]) fdc_open_image(m, 0, cfg.floppy0);
+    if (cfg.floppy1[0]) fdc_open_image(m, 1, cfg.floppy1);
+    if (cfg.hd[0]) fdc_open_hd(m, cfg.hd);
 
     machine_reset(m);
+    }
 
-    if (audio) {
-        g_audio = fopen(audio, "wb");
+    if (cfg.audio[0]) {
+        g_audio = fopen(cfg.audio, "wb");
         m->audio_samples = on_audio;
     }
 
-    if (bench > 0) {
+    /* RS-232 host bridge: host state, so it applies on the load-state
+     * path too (unlike rom/bin/floppy options) */
+    if (cfg.serial_tx[0]) {
+        g_serial_tx = fopen(cfg.serial_tx, "ab");
+        if (!g_serial_tx) { perror("serial-tx"); machine_destroy(m); return 1; }
+        m->serial_tx = on_serial_tx;
+    }
+    if (cfg.serial_rx[0]) {
+        m->serial_rx_file = fopen(cfg.serial_rx, "rb");
+        if (!m->serial_rx_file) { perror("serial-rx"); machine_destroy(m); return 1; }
+        m->serial_rx_pos = 0; /* deliver from the start of the file */
+    }
+    if (cfg.serial_loopback) m->serial_loopback = 1;
+
+    if (cfg.bench > 0) {
         /* DBRA stress loop: MOVEQ #-1,D0 ; DBRA D0,* */
+        struct timespec t0, t1;
+        double wall, emu_mhz;
         bus_write32(m, 0, 0x8000);
         bus_write32(m, 4, 0x1000);
         bus_write16(m, 0x1000, 0x70FF);
         bus_write16(m, 0x1002, 0x51C8);
         bus_write16(m, 0x1004, 0xFFFC);
         machine_reset(m);
-        struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
-        machine_run(m, (uint64_t)bench);
+        machine_run(m, cfg.bench);
         clock_gettime(CLOCK_MONOTONIC, &t1);
-        double wall = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
-        double emu_mhz = (m->cycles / 1e6) / wall;
+        wall = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+        emu_mhz = (m->cycles / 1e6) / wall;
         fprintf(stderr, "bench: %llu cycles in %.3f s -> %.1f emulated MHz (%.1fx realtime 8MHz)\n",
                 (unsigned long long)m->cycles, wall, emu_mhz, emu_mhz / 8.021);
         machine_destroy(m);
         return 0;
     }
 
-    if (cycles > 0) machine_run(m, (uint64_t)cycles);
-    else for (long i = 0; i < frames; i++) machine_run_frame(m);
+    cpu_hz = m->machine_pal ? CPU_HZ_PAL : CPU_HZ_NTSC;
+    frame_seconds = (double)machine_frame_cycles(m) / cpu_hz;
 
-    fprintf(stderr, "ran %llu cycles, %d frames, pc=%06X\n",
-            (unsigned long long)m->cycles, frame_count, m->cpu.pc);
-
-    if (ppm) {
-        FILE *f = fopen(ppm, "wb");
-        if (f) {
-            fprintf(f, "P6\n%d %d\n255\n", FB_WIDTH, FB_HEIGHT);
-            for (int i = 0; i < FB_WIDTH * FB_HEIGHT; i++)
-                fwrite(&m->shifter.fb[i * 4], 1, 3, f);
-            fclose(f);
+    if (cfg.debug) {
+        dbg_repl(m);
+    } else if (cfg.cycles > 0) {
+        machine_run(m, cfg.cycles);
+    } else {
+        HostPacer pacer;
+        long i;
+        double wall;
+        host_pacer_init(&pacer, cfg.realtime, frame_seconds);
+        for (i = 0; i < cfg.frames; i++) {
+            machine_run_frame(m);
+            host_pacer_frame(&pacer);
         }
+        wall = host_pacer_elapsed(&pacer);
+        fprintf(stderr, "ran %llu cycles, %d frames, pc=%06X\n",
+                (unsigned long long)m->cycles, frame_count, m->cpu.pc);
+        if (cfg.frames > 0 && wall > 0)
+            fprintf(stderr, "pace: %s, %.3f s wall, %.1f fps (target %.2f Hz)\n",
+                    cfg.realtime ? "realtime" : "warp", wall,
+                    cfg.frames / wall, 1.0 / frame_seconds);
+    }
+
+    if (cfg.debug || cfg.cycles > 0)
+        fprintf(stderr, "ran %llu cycles, %d frames, pc=%06X\n",
+                (unsigned long long)m->cycles, frame_count, m->cpu.pc);
+
+    if (cfg.ppm[0]) {
+        if (host_write_ppm(m, cfg.ppm, cfg.scale) != 0)
+            fprintf(stderr, "cannot write ppm %s\n", cfg.ppm);
+    }
+    if (cfg.save_state[0]) {
+        if (machine_save_state(m, cfg.save_state) != 0) {
+            fprintf(stderr, "cannot save state %s\n", cfg.save_state);
+            machine_destroy(m);
+            return 1;
+        }
+        fprintf(stderr, "state saved to %s (hash %016llX)\n", cfg.save_state,
+                (unsigned long long)machine_state_hash(m));
     }
     if (g_audio) fclose(g_audio);
+    if (g_serial_tx) fclose(g_serial_tx);
     machine_destroy(m);
     return 0;
 }

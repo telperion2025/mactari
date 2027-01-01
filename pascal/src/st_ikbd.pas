@@ -127,7 +127,7 @@ var
   i: Integer;
 begin
   k := @m^.ikbd;
-  if a = $FFFC00 then Exit(k^.ctrl);
+  if a = $FFFC00 then Exit(k^.status); { 6850: reads return STATUS }
   if a = $FFFC02 then
   begin
     b := $FF;

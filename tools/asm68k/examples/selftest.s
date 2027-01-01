@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; selftest.s — asm68k milestone-2 self-test, run on the Atari_ST emulator
 ;
 ; Exercises the newly added instructions: shifts/rotates (register and
@@ -130,11 +131,13 @@ start:
         move.l  #$00000100,d1
         jsr     check           ; 21
 
-        ; --- chk (in range: no exception, d0 unchanged) ---
+        ; --- chk (in range: no exception, d1 unchanged; regression: CHK.W
+        ;     used to be decoded as NEGX.L, which would corrupt d1) ---
         moveq   #5,d0
         moveq   #10,d1
         chk     d1,d0
-        moveq   #5,d1
+        move.l  d1,d0
+        moveq   #10,d1
         jsr     check           ; 22
 
         ; --- cmpm ---

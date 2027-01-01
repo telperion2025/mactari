@@ -18,21 +18,38 @@ Implemented and unit-tested:
   and VBL (IPL 4, `$70`) autovector pulses, RGBA framebuffer
 - **MFP 68901** — timers A–D with prescalers, GPIP lines, IER/IPR/IMR/ISR,
   vector base `$40` (Timer C 200 Hz = `$114`, FDC = `$11C`, ACIA = `$118`,
-  Blitter done = `$10C`), level-6 IRQ with IACK vector
+  Blitter done = `$10C`), level-6 IRQ with IACK vector, and the **USART
+  (RS-232)**: UCR/RSR/TSR/UDR register semantics with tx/rx enable bits,
+  buffer full/empty status, overrun detection, I10/I11/I12 interrupts,
+  and a host bridge (`--serial-tx`/`--serial-rx`/`--serial-loopback`)
 - **YM2149 PSG** — 3 tone + noise + envelope, AY logarithmic DAC table,
   per-frame sample buffer with host callback
 - **WD1772 + DMA floppy** — type I/II commands, sector read/write via DMA
-  against `.ST` images (A:/B:), ACSI hard-disk stub
+  against `.ST` images (A:/B:) and read-only `.MSA` images (magic-detected,
+  RLE-decoded, write-protect error on write attempts), ACSI hard-disk stub
 - **IKBD** — 6850 ACIA at `0xFFFC00`, key/mouse/joystick injection, GPIP4 IRQ
 - **Blitter** — functional copy with done interrupt on GPIP3
+- **Save states** — versioned format, transactional load, `--save-state`/
+  `--load-state`; deterministic resume (verified byte-identical re-runs)
+- **Debugger** — `--debug` REPL: breakpoints (address/symbol/exception),
+  disassembler, memory/register/peripheral viewers, cycle-stamped event
+  log, in-REPL state save/load; asm68k `-s/--sym` symbol files
 - **Headless host** — loads flat binaries or TOS ROM images, runs N frames or
   N cycles, dumps framebuffer to PPM and audio to raw s16le
+
+Verified against real software: EmuTOS 1.3 boots to a fully rendered AES
+desktop (C and Pascal produce byte-identical framebuffers), plus a demo
+suite (VBL bouncing ball, PSG audio, IKBD keyboard echo) checked against
+golden hashes in `tests/golden/compat.txt`, and timing verification
+(hz_200 = 200 Hz, VBL 50.05 Hz PAL / 59.81 Hz NTSC, floppy full-track
+read within its documented cycle budget) in `tests/test_timing.c`.
 
 ## Build & test
 
 ```sh
 make          # builds build/st-emu (auto-detects arm64 Apple Silicon)
-make test     # builds and runs all unit/integration tests
+make test     # builds and runs all 10 unit/integration suites
+make demos    # regenerates tests/demos/*.bin from tools/asm68k/examples
 ```
 
 ### Apple Silicon optimization
@@ -55,11 +72,56 @@ Benchmark (`./build/st-emu --bench 500000000`, DBRA stress loop on an M4):
 ```sh
 ./build/st-emu --pal --ram 1024 --rom tos.img --floppy0 disk.st --frames 100 --ppm frame.ppm
 ./build/st-emu --bin myprog.bin --load 0 --frames 3 --ppm frame.ppm   # flat binary at 0
+./build/st-emu --config machine.cfg                                     # config file
+./build/st-emu --rom tos.img --frames 300 --realtime                   # paced to 50 Hz
+./build/st-emu --rom tos.img --frames 100 --ppm big.ppm --scale 2       # 2x upscaled dump
 ```
 
 Options: `--pal/--ntsc`, `--ram KB`, `--rom FILE`, `--bin FILE --load ADDR`,
 `--floppy0/--floppy1 FILE`, `--hd FILE`, `--frames N`, `--cycles N`,
-`--ppm FILE`, `--audio FILE`.
+`--ppm FILE`, `--audio FILE`, `--save-state FILE`, `--load-state FILE`,
+`--debug`, `--bench CYCLES`, plus M7 additions: `--config FILE`,
+`--realtime` / `--warp`, `--scale N` (1..8), and the RS-232 host bridge:
+`--serial-tx FILE` (ST→host bytes appended to FILE, flushed per byte),
+`--serial-rx FILE` (bytes appended to FILE by the host are fed into the
+ST receiver, one byte per ~2 ms poll), `--serial-loopback` (tx bytes also
+loop back into the receiver).
+
+**Configuration file** (`--config FILE`): `key=value` lines, `#` comments,
+blank lines ignored. Keys match the long options without `--`: `pal`,
+`ram` (KB), `rom`, `bin`, `load`, `floppy0`, `floppy1`, `hd`, `frames`,
+`cycles`, `ppm`, `audio`, `save_state`, `load_state`, `debug`,
+`realtime`, `scale`, `bench`, `serial_tx`, `serial_rx`, `serial_loopback`.
+Booleans accept `1/0/true/false/yes/no/on/off`.
+Precedence: defaults < config file < command line (CLI always wins,
+regardless of where `--config` appears).
+
+**Frame pacing**: `--warp` (default) runs flat out; `--realtime` locks
+presentation to the emulated video rate (50.05 Hz PAL / 59.81 Hz NTSC)
+with a dynamic cycle budget — if the host falls more than one frame
+behind, the deadline resyncs instead of spiralling. Every run reports
+`pace: <mode>, <wall> s wall, <fps> fps (target <hz> Hz)`.
+
+**Runtime disk UI** (debugger REPL, `--debug`): `disk` shows floppy A/B
+and ACSI hd status, `disk a FILE` / `disk b FILE` insert an image at
+runtime, `eject a` / `eject b` eject (aborts any in-progress DMA on that
+drive). TOS re-reads on its next access.
+
+**RS-232 host bridge**: the MFP USART is virtualized as a serial link to
+the host. `./build/st-emu --bin prog.bin --serial-tx out.bin
+--serial-rx in.bin` runs a guest serial program while the host tails
+`out.bin` (ST→host) and appends commands to `in.bin` (host→ST, delivered
+one byte per ~2 ms poll — the receiver buffer is one byte deep, matching
+the real 68901). In the debugger, `serial` shows USART status and
+`serial send 41 42 0D` injects host→ST bytes. The stub transfers whole
+bytes on a fixed ~1 ms character time (spec §12 "minimal viable"); baud
+rate follows Timer D / the UCR clock-divide bit on real hardware but is
+not modelled yet. USART state is part of save states (format v2, v1
+files still load).
+
+**Frontend scope**: the host is headless (PPM/audio file output). The
+windowed + fullscreen frontend with host audio from spec §13 is deferred
+— it needs a display toolkit decision (see `docs/DEVLOG.md` §15).
 
 ## Layout
 
@@ -70,6 +132,7 @@ src/machine.c                   scheduler + run loop
 src/shifter.c    src/mfp.c       video, MFP
 src/psg.c        src/fdc.c       sound, floppy/ACSI
 src/ikbd.c       src/blitter.c   input, blitter
+src/host.c                      config file/CLI, pacing, scaled PPM
 src/main.c                      headless host
 tests/                          unit + integration tests
 tools/asm68k                    68000 cross-assembler (flat binary or .o68)

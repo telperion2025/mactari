@@ -954,22 +954,22 @@ static int enc_cmpm(Asm *a, const char *suf, char **ops, int nops) {
     return 0;
 }
 
-/* ---- chk <ea>,Dn : 0100 ddd 1 ss mmm rrr (ss 01=w, 11=l) ---- */
+/* ---- chk <ea>,Dn : 0100 ddd 110 mmm rrr (68000 CHK.W, base $4180).
+ * CHK.L (base $4100) is 68020+ only — rejected: this assembler targets
+ * the 68000, and $41C0-base encodings would collide with LEA. ---- */
 static int enc_chk(Asm *a, const char *suf, char **ops, int nops) {
     int size = size_from_suffix(a, suf, 1);
     if (size < 0) return -1;
     if (size == 0) size = 2;
     if (size == 1) { asm_error(a, "chk requires .w or .l"); return -1; }
+    if (size == 4) { asm_error(a, "chk.l not available on 68000"); return -1; }
     if (nops != 2) { asm_error(a, "chk expects <ea>,Dn"); return -1; }
     EA src, dn;
     if (parse_ea(a, ops[0], &src) != 0) return -1;
     if (parse_ea(a, ops[1], &dn) != 0) return -1;
     if (!ea_is_data(&src) || src.is_imm) { asm_error(a, "chk: bad source addressing mode"); return -1; }
     if (dn.mode != 0) { asm_error(a, "chk: destination must be a data register"); return -1; }
-    /* the emulator (like the real 68000) can only decode chk.l with Dn/abs.w */
-    if (size == 4 && !(src.mode == 0 || (src.mode == 7 && src.reg == 0)))
-        asm_error(a, "chk.l: source must be Dn or abs.w");
-    out16(a, (uint16_t)(0x4180 | (dn.reg << 9) | (size == 4 ? 0x40 : 0) |
+    out16(a, (uint16_t)(0x4180 | (dn.reg << 9) |
                         (src.mode << 3) | src.reg));
     ea_emit(a, &src, size);
     return 0;

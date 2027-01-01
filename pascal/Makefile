@@ -9,7 +9,7 @@ SRC      := $(ROOT)/src
 ASM      := $(ROOT)/tools/asm68k
 LD       := $(ROOT)/tools/ld68k
 
-EMU_UNITS := st_types st_sys st_shifter st_mfp st_psg st_fdc st_ikbd st_blitter st_m68k st_machine
+EMU_UNITS := st_types st_sys st_shifter st_mfp st_psg st_fdc st_ikbd st_blitter st_m68k st_machine st_state
 EMU_PPUS  := $(addprefix $(SRC)/,$(addsuffix .ppu,$(EMU_UNITS)))
 
 .PHONY: all test integration integration-pass clean
@@ -34,7 +34,7 @@ $(LD)/ld68k_main: $(LD)/ld68k_main.pas $(ASM)/o68.pas $(ASM)/asm_types.pas $(ASM
 # ---- tests ----
 $(SRC)/../tests/%.ppu: ;
 
-EMU_TESTS := test_m68k test_mfp test_video test_fdc test_integration
+EMU_TESTS := test_m68k test_mfp test_video test_fdc test_integration test_state test_compat test_timing test_serial
 ASM_TESTS := test_expr test_asm test_encode test_object
 ASM_ITEST := test_emulator test_emulator_vbl test_emulator_selftest
 LD_ITEST  := test_link

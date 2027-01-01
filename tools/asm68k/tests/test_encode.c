@@ -42,6 +42,19 @@ static void check_asm(const char *name, const char *src,
     check_asm(name, src, exp, sizeof exp); \
 } while (0)
 
+static void check_asm_fails(const char *name, const char *src) {
+    Asm a;
+    asm_init(&a);
+    a.diag = NULL; /* silence expected diagnostics */
+    if (asm_source(&a, src, name) == 0) {
+        printf("FAIL %s: assembly unexpectedly succeeded\n", name);
+        failures++;
+    }
+    asm_free(&a);
+}
+
+#define CASE_FAIL(name, src) check_asm_fails(name, src)
+
 int main(void) {
     /* --- data movement (cross-checked with emulator's test_integration.c) --- */
     CASE("moveq",      "moveq #100,d1\n", 0x72, 0x64);
@@ -195,7 +208,8 @@ int main(void) {
     CASE("cmpm.b (a0)+,(a1)+", "cmpm.b (a0)+,(a1)+\n", 0xB3, 0x08);
     CASE("cmpm.l (a2)+,(a3)+", "cmpm.l (a2)+,(a3)+\n", 0xB7, 0x8A);
     CASE("chk d0,d1",       "chk d0,d1\n", 0x43, 0x80);
-    CASE("chk.l d2,d0",     "chk.l d2,d0\n", 0x41, 0xC2);
+    CASE("chk.w d2,d0",     "chk.w d2,d0\n", 0x41, 0x82);
+    CASE_FAIL("chk.l rejected (68020+)", "chk.l d2,d0\n");
     CASE("mulu d0,d1",      "mulu d0,d1\n", 0xC2, 0xC0);
     CASE("muls (a0),d3",    "muls (a0),d3\n", 0xC7, 0xD0);
     CASE("divu d1,d2",      "divu d1,d2\n", 0x84, 0xC1);

@@ -173,6 +173,7 @@ static void shifter_line_end(Machine *m) {
         s->frame++;
         /* VBL at frame start (IPL 4 autovector $70); cleared when CPU takes it */
         s->vbl_pending = 1;
+        dbg_log(m, DBG_EV_VBL, s->frame);
         machine_update_ipl(m);
         if (m->frame_done) m->frame_done(m);
     }

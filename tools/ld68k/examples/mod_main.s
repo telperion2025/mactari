@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; mod_main.s — linked demo, module 1 of 2 (text + data)
 ;
 ; Assemble with:  asm68k -c -o mod_main.o68 mod_main.s

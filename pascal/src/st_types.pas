@@ -52,6 +52,23 @@ const
   MFP_TSR     = $2D;
   MFP_UDR     = $2F;
 
+  { USART (RS-232) interrupt sources (spec 8.2) }
+  MFP_SRC_USART_RX_FULL  = 12;
+  MFP_SRC_USART_RX_ERR   = 11;
+  MFP_SRC_USART_TX_EMPTY = 10;
+
+  { RSR/TSR status bits }
+  MFP_RSR_ENABLE  = $01;   { bit0: receiver enable (writable) }
+  MFP_RSR_FULL    = $80;   { bit7: receive buffer full }
+  MFP_RSR_OVERRUN = $40;   { bit6: overrun error }
+  MFP_TSR_ENABLE  = $01;   { bit0: transmitter enable (writable) }
+  MFP_TSR_EMPTY   = $80;   { bit7: transmit buffer empty }
+
+  { USART stub timing (mirrors include/mfp.h): one byte per ~1 ms,
+    host rx-file poll every ~2 ms of emulated time }
+  SERIAL_CHAR_CPU_CYCLES = 8192.0;
+  SERIAL_POLL_CPU_CYCLES = 16384.0;
+
   { blitter register map (word offsets from BLIT_BASE) }
   BLIT_BASE        = $FF8A00;
   BLIT_HALFTONE    = $00;   { 16 words: 0x00-0x1E }
@@ -94,6 +111,7 @@ type
   TEventFn = procedure(m: PMachine; data: Integer);
   TFrameFn = procedure(m: PMachine);
   TAudioFn = procedure(m: PMachine; buf: PInt16; n: Integer);
+  TSerialTxFn = procedure(m: PMachine; b: Byte);
 
   M68k = record
     d: array[0..7] of LongWord;   { data registers }
@@ -135,6 +153,16 @@ type
     gpip_state: Integer;
     next_timer_evt: QWord;
     irq_line: Integer;
+    mfp_acc: Double;              { fractional MFP-clock accumulator }
+    psc: array[0..3] of Integer;  { per-timer prescale counters }
+    { USART (RS-232); register semantics documented in st_mfp.pas }
+    rsr: Byte;                    { receiver status (bit0 = rx enable) }
+    tsr: Byte;                    { transmitter status (bit0 = tx enable) }
+    rx_data: Byte;                { received byte, valid while rx_full }
+    rx_full: Integer;             { receiver buffer holds an unread byte }
+    tx_pending: Integer;          { a transmitted byte is in flight }
+    tx_data: Byte;                { byte being transmitted }
+    tx_timer: Double;             { MFP clocks until the tx byte completes }
   end;
 
   Psg = record
@@ -195,6 +223,8 @@ type
     img: array[0..1] of File;
     img_name: array[0..1] of string;
     present: array[0..1] of Integer;
+    img_readonly: array[0..1] of Integer; { 1 = MSA-decoded temp image (write-protect) }
+    img_tmpname: array[0..1] of string;   { Pascal-only: temp file path for MSA decode }
     cur_drive: Integer;
     cur_side: Integer;
     selected: Integer;      { a drive is currently selected via PSG port A }
@@ -252,6 +282,13 @@ type
 
     frame_done: TFrameFn;
     audio_samples: TAudioFn;
+    { RS-232 host bridge (host state; NOT part of save states) }
+    serial_tx: TSerialTxFn;       { ST -> host, per transmitted byte }
+    serial_rx_file: File;         { host -> ST: polled for appended bytes }
+    serial_rx_open: Integer;      { 1 = serial_rx_file is open }
+    serial_rx_pos: QWord;         { read offset within serial_rx_file }
+    serial_poll_acc: Double;      { MFP-clock accumulator for rx polling }
+    serial_loopback: Integer;     { 1 = tx bytes loop back into the receiver }
     log: Text;
     trace: Integer;
 

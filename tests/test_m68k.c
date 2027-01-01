@@ -279,6 +279,102 @@ int main(void) {
         CHECK((m->cpu.d[2] & SR_N) == 0); /* N preserved across MOVEA.L */
         machine_destroy(m);
     }
+    /* Test 12: CHK.W uses the real 68000 encoding (base $4180, bits 8-6=110;
+       verified against Musashi). Regression: the decoder masked $4100
+       (68020+ CHK.L), so real CHK.W opcodes executed as NEGX.L. Found by
+       disassembler round-trip validation against asm68k listings. */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x7005,                     /* MOVEQ #5,D0 */
+            0x720A,                     /* MOVEQ #10,D1 */
+            0x4181,                     /* CHK.W D1,D0 (in range: no exception) */
+            0x4E75,                     /* RTS */
+        };
+        load(m, 0x1000, code, 4);
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 10; i++) m68k_step(&m->cpu);
+        CHECK(m->cpu.d[0] == 5);       /* D0 unchanged */
+        CHECK(m->cpu.d[1] == 10);      /* D1 unchanged (old bug: NEGX.L D1) */
+        machine_destroy(m);
+
+        /* out of range (D0 > D1) raises vector 6 */
+        m = mk();
+        uint16_t code2[] = {
+            0x7014,                     /* MOVEQ #20,D0 */
+            0x720A,                     /* MOVEQ #10,D1 */
+            0x4181,                     /* CHK.W D1,D0 -> 20 > 10: exception */
+            0x4E75,
+        };
+        uint16_t handler[] = { 0x7055, 0x4E75 }; /* MOVEQ #$55,D0; RTS */
+        load(m, 0x1000, code2, 4);
+        load(m, 0x3000, handler, 2);
+        bus_write32(m, 0x18, 0x3000);   /* vector 6 */
+        boot(m, 0x8000, 0x1000);
+        m68k_step(&m->cpu);
+        m68k_step(&m->cpu);
+        m68k_step(&m->cpu);             /* CHK -> exception */
+        CHECK(m->cpu.pc == 0x3000);
+        m68k_step(&m->cpu);
+        CHECK((m->cpu.d[0] & 0xFF) == 0x55);
+        machine_destroy(m);
+
+        /* negative D0 also raises vector 6 */
+        m = mk();
+        uint16_t code3[] = {
+            0x70FF,                     /* MOVEQ #-1,D0 */
+            0x720A,                     /* MOVEQ #10,D1 */
+            0x4181,                     /* CHK.W D1,D0 -> -1 < 0: exception */
+            0x4E75,
+        };
+        load(m, 0x1000, code3, 4);
+        load(m, 0x3000, handler, 2);
+        bus_write32(m, 0x18, 0x3000);
+        boot(m, 0x8000, 0x1000);
+        m68k_step(&m->cpu);
+        m68k_step(&m->cpu);
+        m68k_step(&m->cpu);
+        CHECK(m->cpu.pc == 0x3000);
+        machine_destroy(m);
+    }
+    /* Test 13: brief-format indexed EA (d8,An,Xn) sign-extends the 8-bit
+       displacement. Regression (Pascal mirror): the displacement byte was
+       widened unsigned, so -66 became +190 and every indexed access with
+       displacement >= $80 hit the wrong address. Found by C-vs-Pascal
+       EmuTOS desktop lockstep: move.b $BE(a6,d0.w),d0 read a different
+       byte on each implementation. */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x207C, 0x0000, 0x2000, /* MOVEA.L #$2000,A0 */
+            0x7000,                 /* MOVEQ #0,D0 (index) */
+            0x1030, 0x00BE,         /* MOVE.B -66(A0,D0.W),D0 */
+            0x4E75,                 /* RTS */
+        };
+        load(m, 0x1000, code, 7);
+        bus_write8(m, 0x2000 - 66, 0x5A);   /* byte at A0-66 (correct target) */
+        bus_write8(m, 0x2000 + 190, 0xA5);  /* byte at A0+190 (unsigned bug target) */
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 10; i++) m68k_step(&m->cpu);
+        CHECK((m->cpu.d[0] & 0xFF) == 0x5A);
+        machine_destroy(m);
+
+        /* PC-indexed form (d8,PC,Xn) sign-extends too */
+        m = mk();
+        uint16_t code2[] = {
+            0x7000,                 /* MOVEQ #0,D0 (index) */
+            0x103B, 0x00BE,         /* MOVE.B -66(PC,D0.W),D0 */
+            0x4E75,                 /* RTS */
+        };
+        load(m, 0x1000, code2, 4);
+        /* PC base = address of the extension word = 0x1004; target 0x1004-66 */
+        bus_write8(m, 0x1004 - 66, 0x3C);
+        bus_write8(m, 0x1004 + 190, 0xC3);
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 10; i++) m68k_step(&m->cpu);
+        CHECK((m->cpu.d[0] & 0xFF) == 0x3C);
+        machine_destroy(m);
+    }
     if (failures == 0) printf("test_m68k: ALL PASS\n");
     return failures ? 1 : 0;
 }

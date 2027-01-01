@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; mod_video.s — linked demo, module 2 of 2 (text only)
 ;
 ; Exports fill_screen and set_palette, called from mod_main via jsr.

@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; vbl_count.s — asm68k demo for the Atari_ST emulator (VBL interrupts)
 ;
 ; Assembles to a flat binary loaded at $0:

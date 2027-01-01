@@ -12,6 +12,7 @@ uses
 
 function  machine_create(pal: Integer; ram_size: LongWord): PMachine;
 procedure machine_destroy(m: PMachine);
+procedure machine_relink_hooks(m: PMachine);
 procedure machine_reset(m: PMachine);
 procedure machine_run(m: PMachine; cycles: QWord);
 function  machine_run_frame(m: PMachine): Boolean;
@@ -52,8 +53,16 @@ procedure machine_destroy(m: PMachine);
 begin
   if m = nil then Exit;
   fdc_close(m);
+  if m^.serial_rx_open <> 0 then Close(m^.serial_rx_file);
   FreeMem(m^.ram);
   Dispose(m);
+end;
+
+{ re-link CPU back-pointers after a state load (not serialized) }
+procedure machine_relink_hooks(m: PMachine);
+begin
+  m^.cpu.m := m;
+  m^.cpu.iack := @machine_iack;
 end;
 
 procedure machine_reset(m: PMachine);
@@ -88,7 +97,7 @@ begin
       used := 4;
     sched_run_due(m);
     shifter_advance(m, used);
-    mfp_advance(m, used * MFP_CYCLES_PER_CPU);
+    mfp_advance(m, used * mfp_cycles_per_cpu(m));
     psg_advance(m, used);
     fdc_advance(m, used);
     ikbd_advance(m, used);

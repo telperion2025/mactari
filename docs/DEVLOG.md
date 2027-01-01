@@ -288,3 +288,250 @@ Verification: selftest re-assembles with pop mask $0107 / push mask $E080
 and passes 37/37 (errors=0); all asm68k unit tests, both emulator
 integration tests, the ld68k link test, and all five root C suites pass;
 EmuTOS desktop still renders (ROM md5 unchanged, CPU untouched).
+
+## 14. M6 — Compatibility: save states, debugger, demo suite, timing (C + Pascal)
+
+Four pillars, each mirrored in `pascal/` and covered by CI:
+
+**Save states** (`src/state.c`, `pascal/src/st_state.pas`): versioned
+little-endian format (magic "STST", v1) covering RAM/ROM, CPU, shifter +
+framebuffer, MFP (incl. fractional accumulator and per-timer prescale
+counters), PSG, FDC, IKBD, blitter. Loads are transactional (parse into a
+temp machine, validate, commit). `st-emu --save-state/--load-state`;
+debugger `state save/load` commands. Determinism bug found and fixed:
+`mfp_advance` kept mutable state in file-scope globals (`mfp_psc[4]`,
+`mfp_acc`) instead of the `Mfp` struct, so a restored machine did not
+resume identically. Verified by full-state lockstep (3M steps, no
+divergence) and by CLI: resume-from-snapshot + 10 frames is byte-identical
+to a direct 110-frame run.
+
+**Debugger** (`src/debug.c`, `src/disasm.c`): cycle-stamped event ring
+buffer, address/symbol breakpoints, exception break, scriptable stdin REPL
+(`s/c/b/bc/r/m/d/v/l/sym/state/q`), `st-emu --debug`. The disassembler
+mirrors the emulator's decoder mask-for-mask; round-trip validation
+against asm68k listings (194 instructions) exposed a real decode bug:
+**CHK.W was decoded with the 68020+ CHK.L mask** (`$4100` base instead of
+`$4180`), so every real CHK.W executed as NEGX.L. Fixed in CPU +
+disassembler + asm68k (chk.l now rejected on a 68000 target), with
+regression tests. asm68k gained `-s/--sym FILE` (sorted "ADDR NAME"
+lines, C/Pascal byte-identical; CI toolchain-parity compares them).
+
+**Compat suite** (`tests/test_compat.c` + golden file
+`tests/golden/compat.txt`): three hand-assembled demos — VBL bouncing ball
+(`bounce.s`, per-frame framebuffer hashes f1..f10), PSG audio (`sound.s`,
+FNV-1a of the emulated audio stream), IKBD keyboard echo (`keys.s`,
+scripted scancodes polled via status RDRF) — plus the EmuTOS desktop
+framebuffer hash at f1500. `make demos` regenerates `tests/demos/*.bin`
+from source; CI re-assembles with both assemblers and compares against
+the checked-in binaries. Two fixes fell out: IKBD `$FFFC00` reads now
+return the 6850 **status** register (was ctrl; real hardware returns
+status on reads — required for hardware-correct RDRF polling), and the
+disassembler's MOVEM register-list display no longer merges D7 with A0.
+
+**Timing suite** (`tests/test_timing.c`): hz_200 measured at 200 Hz
+(Timer C /64 x 192, counted over 10 emulated seconds, PAL + NTSC); VBL
+rate PAL 50.051 Hz (313x512 cycles at 8.02105 MHz) and NTSC 59.811 Hz;
+floppy full-track read (9 sectors) completes in ~38k cycles against the
+documented budget of 40k (model: 16 cycles latency + 8 cycles/byte; real
+hardware is one 300 RPM revolution = 200 ms — precise FDC timing stays
+post-M6 per spec). **NTSC CPU clock fixed**: real NTSC STs use a
+32.215905 MHz master (color-burst crystal), so the CPU runs at
+8.05397625 MHz (~0.4% faster than PAL); the MFP ratio is now per-machine
+(the PAL branch keeps the exact literal `2.4576 / 8.02105` — golden
+hashes depend on that double; the scaled form differs by 1 ulp). The
+spec's 59.92 Hz NTSC target uses 262.5 interlaced lines on real
+hardware; this emulator's progressive 263-line model measures 59.81 Hz
+(< 0.2% deviation, documented).
+
+**C-vs-Pascal lockstep finds a real mirror bug.** The new compat suite
+compares absolute golden values across implementations, which had never
+been done (previous Pascal tests were self-consistency only). It showed
+the Pascal emulator's EmuTOS desktop diverging from C between frames
+870-880 while everything through f870 was cycle- and pixel-identical.
+Method: save a C machine state mid-boot, load it into the Pascal
+emulator (the state format is cross-compatible — all fields verified
+identical after load), then trace both at instruction granularity
+(`machine_run(m,4)` = exactly one instruction) until the first
+different step. Root cause: `pascal/src/st_m68k.pas` decoded the
+brief-format indexed EA displacement with `SmallInt(Byte(ext and $FF))`,
+which widens **unsigned** — displacement $BE (-66) became +190, so every
+`(d8,An,Xn)` / `(d8,PC,Xn)` access with displacement >= $80 hit an
+address 256 bytes off. EmuTOS's VDI stub selector `move.b $BE(a6,d0.w),d0`
+read a different byte, choosing a different logic-op stub. Fixed with
+`SmallInt(ShortInt(Byte(...)))` (the idiom already used for branch
+displacements), regression test 13 mirrored in both `test_m68k` suites.
+After the fix the Pascal emulator produces the **byte-identical EmuTOS
+desktop** (fb=05EA04EB7665DA02 at f1500, same as C) and identical
+timing-suite numbers.
+
+Verification: 9 C suites + 4 asm68k suites pass locally; CI green
+(c-tests, pascal-tests, toolchain-parity) on PR #6.
+
+## 15. M7 — Release polish, headless scope (config, pacing, disk UI, docs)
+
+Spec §16 defines M7 as "Release polish: config UI, fullscreen, warp mode,
+docs" and §13 describes a windowed + fullscreen frontend with host audio.
+Scope decision (agreed with the user): deliver M7's headless substance
+now — configuration, frame pacing / warp mode, runtime disk UI, scaled
+output, docs — and defer the windowed/fullscreen GUI frontend, which
+needs a display toolkit decision (SDL2 or similar) the repo does not
+have; the sandbox also has no display to verify a GUI against. No new
+dependencies were added.
+
+**Configuration** (`include/host.h`, `src/host.c`): `HostConfig` with
+defaults, a key=value config file (`#` comments, whitespace-tolerant,
+strict value parsing with file:line error reports), and CLI parsing with
+**defaults < config file < CLI** precedence — `--config` is applied in a
+first pass so the command line always wins regardless of position. Keys
+match the long options without `--`. The module is separate from
+`main.c` so `tests/test_host.c` can link it without a `main()`.
+
+**Frame pacing** (`HostPacer`): `--realtime` locks presentation to the
+emulated video rate (frame_cycles / CPU clock = 50.05 Hz PAL, 59.81 Hz
+NTSC) using clock_gettime + nanosleep; if the host falls more than one
+frame behind, the deadline resyncs (catch-up, no death spiral).
+`--warp` (the historical default) never sleeps. Every frames-run reports
+`pace: <mode>, <wall> s wall, <fps> fps (target <hz> Hz)`. Verified
+live: 5 realtime frames = 0.100 s wall = 50.0 fps against the 50.05 Hz
+target; the unit test asserts the realtime lower bound (nanosleep can
+only overshoot) and that warp never sleeps.
+
+**Scaled output**: `--scale N` (1..8) integer nearest-neighbour PPM
+upscale, row-buffered; `tests/test_host.c` verifies header dimensions
+and exact 2x2 pixel-block replication with no bleed between neighbours.
+
+**Runtime disk UI** (spec §13 "Disk UI", headless form): `fdc_eject_image()`
+closes the image, clears present/name, and aborts any in-progress DMA on
+that drive so the CPU cannot hang on DRQ; the debugger REPL gained
+`disk` (A/B + hd status), `disk <a|b> <file>` (insert), `eject <a|b>`.
+TOS re-reads on its next access (the spec's "simplest" option). Covered
+by `test_fdc` (eject semantics, error status on read from an empty
+drive) and a scripted-REPL test in `test_debug`.
+
+**Pascal mirrors**: `st_emu.pas` gained the same config file / pacing /
+scale features (clock_gettime + nanosleep via libc, matching the C
+semantics; the config `debug` key is accepted with a warning since the
+Pascal host has no debugger — pre-existing gap), and `st_fdc.pas` gained
+`fdc_eject_image` with `test_fdc.pas` checks. CI green on all three jobs.
+
+**Deferred with the GUI frontend** (documented in spec §13): windowed +
+fullscreen display, integer-scaled *window* presentation (the PPM dump
+has it), CRT shader, host audio API output (the `--audio FILE` dump
+exists), configurable frame skip, and an on-screen config/disk UI.
+
+Verification: 10 C suites + 4 asm68k suites + selftest 37/37; CI green
+(c-tests, pascal-tests, toolchain-parity) on PR #8.
+
+## 16. M4 completion — MSA disk image support (read-only, C + Pascal)
+
+Spec §16 M4 requires `.ST`/`.MSA`; only `.ST` existed. MSA (Magic Shadow
+Archiver) support is now implemented in both implementations.
+
+**Format** (verified against the MSA format documentation — info-coach.fr
+"FD Image File Format", atari-forum format write-up, and the docs.rs
+format198x crate — after direct fetches were blocked): 10-byte header of
+big-endian words — magic `$0E0F`, sectors/track, sides-1, starting track,
+ending track — then one block per track+side in alternating side order.
+Each block is a big-endian word data length plus data: length == 512×spt
+means a raw track copied verbatim; shorter means RLE where bytes copy
+literally until `$E5`, which starts a run `$E5 <byte> <word count BE>`
+(a literal `$E5` on disk is encoded as the run `$E5 $E5 $00 $01`).
+
+**Implementation** (`src/fdc.c`): `fdc_open_image` sniffs the magic and
+decodes MSA into an anonymous `tmpfile()` in absolute `.ST` layout —
+tracks before the starting track are zero-filled so sector offsets stay
+absolute — so the existing sector-offset DMA read path works unchanged.
+Geometry (spt/sides/tracks) comes from the MSA header instead of file
+size. Corrupt inputs (truncated header, invalid spt/sides/track ranges,
+block longer than a track, RLE under/over-run) are rejected with -1.
+
+**Read-only**: MSA images decode to a temp file but writes are refused
+with the WD1772 write-protect error (status bit 6) — re-encoding RLE on
+write is out of scope. The new `Fdc.img_readonly[]` flag is *recomputed*
+by `fdc_open_image`, so state save/load round-trips preserve it without
+a format change (load reopens images via `fdc_open_image`, verified by
+test). `fdc_reset` deliberately does not clear it — media state persists
+across reset like `present`.
+
+**Pascal mirror** (`st_fdc.pas`): same decoder, but the temp file is
+named (`GetTempDir` + pid + drive + counter) and reopened read-only;
+`img_tmpname[]` (Pascal-only field) tracks it for deletion on
+eject/close/replace. `st_types.pas` gains `img_readonly[]`/`img_tmpname[]`.
+
+**Tests** (`tests/test_fdc.c` + `pascal/tests/test_fdc.pas`): build an
+MSA with a raw track, an RLE track (literals + runs), an RLE track with
+a literal `$E5` via run, and a second raw track; verify geometry from
+the header, raw read-back, RLE literal/run decoding, the literal `$E5`,
+absolute track/side/sector offsets, side selection via PSG port A,
+write-protect error with data untouched, state round-trip preserving
+read-only, and corrupt-file rejection. Live smoke: REPL `disk a
+file.msa` detects, decodes and lists the image.
+
+Verification: all 10 C suites pass, clean rebuild zero warnings,
+`emutos.img` md5 unchanged; CI green on PR #9.
+
+## 17. M5 gap closed — MFP USART (RS-232) virtualized as a host serial link (C + Pascal)
+
+The spec §12 USART line ("RS-232 transmit/receive … minimal viable:
+loopback/passthrough to host serial or file") was still a stub: UCR /
+RSR / TSR / UDR (`$FFFA29`–`$FFFA2F`) fell through to plain storage in
+`mfp_read`/`mfp_write`. This section implements the USART in both
+implementations and virtualizes it as a bidirectional host bridge.
+
+**Register semantics** (verified against the MC68901 datasheet, Atari ST
+Internals, tos.hyp Rsconf documentation, and — decisively — a boot trace
+of EmuTOS, which writes `UCR=$88, RSR=$01, TSR=$01` via Rsconf at boot):
+UCR holds the line format only (bit 7 = clock ÷16, bits 6–5 = data bits,
+bits 4–3 = start/stop, bit 2 = parity enable, bit 1 = parity type).
+The **enable bits live in RSR/TSR bit 0**, not UCR: RSR bit 0 =
+receiver enable (clearing it clears all RSR flags, per ST Internals),
+TSR bit 0 = transmitter enable. Status bits are hardware-controlled:
+RSR bit 7 = buffer full, bit 6 = overrun; TSR bit 7 = buffer empty
+(tracks tx-pending). Reading UDR consumes the received byte and clears
+the receiver flags. Interrupts per spec §8.2: I12 rx buffer full, I11 rx
+error (overrun), I10 tx buffer empty; I9 (tx error) is not modelled.
+
+**Stub data path** (spec §12 "minimal viable"): whole bytes on a fixed
+~1 ms character time (`SERIAL_CHAR_CPU_CYCLES = 8192`, ≈9600 baud 8N1 at
+8 MHz) — real baud follows Timer D / the UCR ÷16 bit and is not modelled
+yet. Writing UDR while a byte is in flight flushes the previous byte
+immediately (lossless simplification). The receiver buffer is one byte
+deep like the real chip: a second push before the guest reads sets the
+overrun flag + I11 and the latest byte wins.
+
+**Host bridge** (the "virtualize it" part): transmitted bytes leave via
+the `Machine.serial_tx` callback and/or loop back into the receiver
+(`serial_loopback`); host→ST bytes arrive via `serial_rx_push()` (API +
+debugger `serial send <hex>`) or by polling a host file
+(`--serial-rx FILE`, one byte per ~2 ms poll so a polling or
+interrupt-driven guest can keep up with the one-byte buffer).
+`--serial-tx FILE` appends ST→host bytes with a flush per byte so the
+host can `tail -f` the link live. Config keys `serial_tx` /
+`serial_rx` / `serial_loopback` mirror the CLI options. These are host
+state: they apply on the `--load-state` path too and survive state loads
+(the C transactional load preserves them explicitly across `*m = *tmp`).
+
+**Save states**: format bumped to **v2** — a 32-byte USART tail
+(rsr, tsr, rx_data, rx_full, tx_pending, tx_data as u32 + tx_timer as
+double bits) appended after the event queue. v2 readers accept v1 files
+(USART power-on defaults); v1 readers reject v2 files. Byte-identical
+between C and Pascal.
+
+**Tests**: new `tests/test_serial.c` (11 suites total) covers reset
+defaults, UCR readback, tx disabled/delivery/flush, I10/I11/I12
+interrupt assertion + vectors, rx receive/overrun/disable-clears,
+loopback, the rx-file bridge (incremental appends), state round-trip +
+v1 compatibility + host-field preservation, and the new guest demo
+`tools/asm68k/examples/serial.s` (8N1 init, "ST>" greeting, receive +
+echo into a buffer at `$4000`) run end-to-end through the virtualized
+link — assembled by both assemblers (CI parity loop extended) and
+checked in as `tests/demos/serial.bin`. `tests/test_host.c` gains the
+serial config-key/CLI parse cases. Live smoke: `--serial-tx` captures
+`ST>`, `--serial-rx` + `--serial-tx` round-trips `HI` through the guest
+echo, `--serial-loopback` ping-pongs (visible one-byte-buffer overrun,
+as on real hardware).
+
+Verification: all 11 C suites pass, clean rebuild zero warnings,
+`emutos.img` md5 unchanged, EmuTOS boot goldens unchanged (test_compat
+14/14 — the TSR read-back now returns buffer-empty where the old stub
+returned the written value; nothing at boot branches on it).
