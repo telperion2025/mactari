@@ -460,7 +460,7 @@ begin
       if (ext and $8000) <> 0 then idx := c^.a[xn] else idx := c^.d[xn];
       if (ext and $0800) = 0 then
         idx := LongWord(SmallInt(idx and $FFFF));
-      d := SmallInt(Byte(ext and $FF));
+      d := SmallInt(ShortInt(Byte(ext and $FF))); { sign-extend d8 }
       e.addr := c^.a[reg] + idx + LongWord(d);
       add_cycles(c, 6);
     end;
@@ -487,7 +487,7 @@ begin
           if (ext and $8000) <> 0 then idx := c^.a[xn] else idx := c^.d[xn];
           if (ext and $0800) = 0 then
             idx := LongWord(SmallInt(idx and $FFFF));
-          d := SmallInt(Byte(ext and $FF));
+          d := SmallInt(ShortInt(Byte(ext and $FF))); { sign-extend d8 }
           e.addr := c^.pc - 2 + idx + LongWord(d);
           add_cycles(c, 6);
         end;

@@ -95,7 +95,7 @@ begin
       used := 4;
     sched_run_due(m);
     shifter_advance(m, used);
-    mfp_advance(m, used * MFP_CYCLES_PER_CPU);
+    mfp_advance(m, used * mfp_cycles_per_cpu(m));
     psg_advance(m, used);
     fdc_advance(m, used);
     ikbd_advance(m, used);

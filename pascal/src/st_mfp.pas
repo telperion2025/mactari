@@ -9,7 +9,13 @@ uses
   st_types, st_sys;
 
 const
-  MFP_CYCLES_PER_CPU = 2.4576 / 8.02105;
+  CPU_HZ_PAL  = 8021050.0;
+  CPU_HZ_NTSC = 8053976.25;  { 32.215905 MHz NTSC master / 4 }
+
+{ Per-machine MFP-clock ratio.  The PAL branch must stay bit-identical
+  to the literal 2.4576 / 8.02105 (golden state hashes depend on that
+  exact double). }
+function mfp_cycles_per_cpu(m: PMachine): Double;
 
 procedure mfp_reset(m: PMachine);
 procedure mfp_write(m: PMachine; a: LongWord; v: Byte);
@@ -142,9 +148,17 @@ begin
     mfp_set_pending(m, source, 0);
 end;
 
+function mfp_cycles_per_cpu(m: PMachine): Double;
+begin
+  if m^.machine_pal <> 0 then
+    mfp_cycles_per_cpu := 2.4576 / 8.02105
+  else
+    mfp_cycles_per_cpu := 2.4576 / 8.05397625;
+end;
+
 procedure mfp_tick(m: PMachine);
 begin
-  mfp_advance(m, MFP_CYCLES_PER_CPU);
+  mfp_advance(m, mfp_cycles_per_cpu(m));
 end;
 
 procedure mfp_advance(m: PMachine; mfp_cycles: Double);

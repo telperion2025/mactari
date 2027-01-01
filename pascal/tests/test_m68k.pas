@@ -229,6 +229,32 @@ begin
   Check(m^.cpu.pc = $3000, 't12 chk negative vector 6');
   machine_destroy(m);
 
+  { Test 13: brief-format indexed EA (d8,An,Xn) sign-extends the 8-bit
+    displacement. Regression: the displacement byte was widened unsigned
+    (SmallInt(Byte(...)) instead of SmallInt(ShortInt(Byte(...)))), so
+    -66 became +190 and every indexed access with displacement >= $80 hit
+    the wrong address. Found by C-vs-Pascal EmuTOS desktop lockstep:
+    move.b $BE(a6,d0.w),d0 read a different byte on each implementation. }
+  m := mk;
+  load(m, $1000, [$207C, $0000, $2000, $7000, $1030, $00BE, $4E75], 7);
+  bus_write8(m, $2000 - 66, $5A);   { byte at A0-66 (correct target) }
+  bus_write8(m, $2000 + 190, $A5);  { byte at A0+190 (unsigned bug target) }
+  boot(m, $8000, $1000);
+  for i := 1 to 10 do m68k_step(@m^.cpu);
+  Check((m^.cpu.d[0] and $FF) = $5A, 't13 indexed d8 sign-extended');
+  machine_destroy(m);
+
+  { PC-indexed form (d8,PC,Xn) sign-extends too }
+  m := mk;
+  load(m, $1000, [$7000, $103B, $00BE, $4E75], 4);
+  { PC base = address of the extension word = $1004; target $1004-66 }
+  bus_write8(m, $1004 - 66, $3C);
+  bus_write8(m, $1004 + 190, $C3);
+  boot(m, $8000, $1000);
+  for i := 1 to 10 do m68k_step(@m^.cpu);
+  Check((m^.cpu.d[0] and $FF) = $3C, 't13 pc-indexed d8 sign-extended');
+  machine_destroy(m);
+
   if failures = 0 then WriteLn('test_m68k: ALL PASS');
   if failures <> 0 then Halt(1);
 end.

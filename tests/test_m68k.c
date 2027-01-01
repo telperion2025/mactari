@@ -336,6 +336,44 @@ int main(void) {
         CHECK(m->cpu.pc == 0x3000);
         machine_destroy(m);
     }
+    /* Test 13: brief-format indexed EA (d8,An,Xn) sign-extends the 8-bit
+       displacement. Regression (Pascal mirror): the displacement byte was
+       widened unsigned, so -66 became +190 and every indexed access with
+       displacement >= $80 hit the wrong address. Found by C-vs-Pascal
+       EmuTOS desktop lockstep: move.b $BE(a6,d0.w),d0 read a different
+       byte on each implementation. */
+    {
+        Machine *m = mk();
+        uint16_t code[] = {
+            0x207C, 0x0000, 0x2000, /* MOVEA.L #$2000,A0 */
+            0x7000,                 /* MOVEQ #0,D0 (index) */
+            0x1030, 0x00BE,         /* MOVE.B -66(A0,D0.W),D0 */
+            0x4E75,                 /* RTS */
+        };
+        load(m, 0x1000, code, 7);
+        bus_write8(m, 0x2000 - 66, 0x5A);   /* byte at A0-66 (correct target) */
+        bus_write8(m, 0x2000 + 190, 0xA5);  /* byte at A0+190 (unsigned bug target) */
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 10; i++) m68k_step(&m->cpu);
+        CHECK((m->cpu.d[0] & 0xFF) == 0x5A);
+        machine_destroy(m);
+
+        /* PC-indexed form (d8,PC,Xn) sign-extends too */
+        m = mk();
+        uint16_t code2[] = {
+            0x7000,                 /* MOVEQ #0,D0 (index) */
+            0x103B, 0x00BE,         /* MOVE.B -66(PC,D0.W),D0 */
+            0x4E75,                 /* RTS */
+        };
+        load(m, 0x1000, code2, 4);
+        /* PC base = address of the extension word = 0x1004; target 0x1004-66 */
+        bus_write8(m, 0x1004 - 66, 0x3C);
+        bus_write8(m, 0x1004 + 190, 0xC3);
+        boot(m, 0x8000, 0x1000);
+        for (int i = 0; i < 10; i++) m68k_step(&m->cpu);
+        CHECK((m->cpu.d[0] & 0xFF) == 0x3C);
+        machine_destroy(m);
+    }
     if (failures == 0) printf("test_m68k: ALL PASS\n");
     return failures ? 1 : 0;
 }

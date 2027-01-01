@@ -2,8 +2,7 @@
 #include "machine.h"
 #include <string.h>
 
-/* MFP clock 2.4576 MHz vs CPU 8.02105 MHz (PAL) */
-#define MFP_CYCLES_PER_CPU (2.4576 / 8.02105)
+/* MFP clock 2.4576 MHz (own crystal); per-machine CPU ratio is in mfp.h */
 
 /* vector = base + source (I0..I15 map directly) */
 
@@ -96,7 +95,7 @@ static const int prescale_tab[8] = { 0, 4, 10, 16, 50, 64, 100, 200 };
 static const int timer_source[4] = { 13, 8, 5, 4 };
 
 void mfp_tick(Machine *m) {
-    mfp_advance(m, MFP_CYCLES_PER_CPU);
+    mfp_advance(m, MFP_CYCLES_PER_CPU(m));
 }
 
 void mfp_advance(Machine *m, double mfp_cycles) {

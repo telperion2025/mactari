@@ -107,7 +107,7 @@ void machine_step(Machine *m) {
     sched_run_due(m);
     /* bulk-advance peripherals once per instruction (not per cycle) */
     shifter_advance(m, used);
-    mfp_advance(m, (double)used * MFP_CYCLES_PER_CPU);
+    mfp_advance(m, (double)used * MFP_CYCLES_PER_CPU(m));
     psg_advance(m, used);
     fdc_advance(m, used);
     ikbd_advance(m, used);
