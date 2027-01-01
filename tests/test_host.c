@@ -216,11 +216,40 @@ static void test_pacer(void) {
     CHECK(e < 0.5);
 }
 
+static void test_serial_config(void) {
+    HostConfig c;
+    const char *path = "/tmp/test_host_serial.cfg";
+    char *argv1[] = { "prog", "--serial-tx", "tx.bin", "--serial-rx", "rx.bin", "--serial-loopback" };
+    char *argv2[] = { "prog", "--serial-tx" }; /* missing value */
+
+    write_file(path, "serial_tx=out.bin\nserial_rx=in.bin\nserial_loopback=yes\n");
+    hconfig_defaults(&c);
+    CHECK(hconfig_load_file(&c, path) == 0);
+    CHECK(!strcmp(c.serial_tx, "out.bin"));
+    CHECK(!strcmp(c.serial_rx, "in.bin"));
+    CHECK(c.serial_loopback == 1);
+
+    hconfig_defaults(&c);
+    CHECK(hconfig_parse_args(&c, 6, argv1) == 0);
+    CHECK(!strcmp(c.serial_tx, "tx.bin"));
+    CHECK(!strcmp(c.serial_rx, "rx.bin"));
+    CHECK(c.serial_loopback == 1);
+
+    hconfig_defaults(&c);
+    CHECK(hconfig_parse_args(&c, 2, argv2) == -1);
+
+    write_file(path, "serial_loopback=maybe\n");
+    hconfig_defaults(&c);
+    CHECK(hconfig_load_file(&c, path) == -1);
+    remove(path);
+}
+
 int main(void) {
     test_defaults();
     test_config_file();
     test_config_errors();
     test_cli_precedence();
+    test_serial_config();
     test_ppm_scale();
     test_pacer();
     if (failures == 0) printf("test_host: ALL PASS\n");

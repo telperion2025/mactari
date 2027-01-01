@@ -48,7 +48,7 @@ test: $(TESTBIN)
 # Demo binaries for tests/test_compat.c, assembled from tools/asm68k/examples.
 # -O relaxes branches to .s where they fit; the checked-in tests/demos/*.bin
 # are built with it, and CI re-assembles to verify they stay in sync.
-DEMOS := bounce sound keys
+DEMOS := bounce sound keys serial
 
 demos: $(addprefix tests/demos/,$(addsuffix .bin,$(DEMOS)))
 

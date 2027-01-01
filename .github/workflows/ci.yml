@@ -69,7 +69,7 @@ jobs:
             cmp /tmp/parity/c/$ex.bin /tmp/parity/p/$ex.bin
           done
           # M6 demo suite: C vs Pascal parity AND checked-in binaries in sync
-          for d in bounce sound keys; do
+          for d in bounce sound keys serial; do
             "$A" -O -o /tmp/parity/c/$d.bin tools/asm68k/examples/$d.s 2>/dev/null
             "$P" -O -o /tmp/parity/p/$d.bin tools/asm68k/examples/$d.s 2>/dev/null
             cmp /tmp/parity/c/$d.bin /tmp/parity/p/$d.bin
