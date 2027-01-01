@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_integration.pas — hand-assembled 68000 program: video fill + VBL counting.
   Ported from tests/test_integration.c }
 program test_integration;

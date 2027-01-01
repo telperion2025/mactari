@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_emulator_selftest.c — integration: assemble examples/selftest.s
  * with asm68k, run it on the Atari_ST emulator, and verify the
  * milestone-2 instruction self-test: every check ran, zero failures.

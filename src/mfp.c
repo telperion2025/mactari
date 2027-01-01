@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* mfp.c — Motorola 68901 Multi-Function Peripheral */
 #include "machine.h"
 #include <string.h>

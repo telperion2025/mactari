@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_shifter.pas — Shifter + GLUE video.  Ported from src/shifter.c.
   The C NEON path is intentionally omitted: the Pascal port uses the scalar
   renderer everywhere (portable baseline). }

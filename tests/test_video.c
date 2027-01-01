@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_video.c — shifter frame timing + PSG smoke test */
 #include "machine.h"
 #include <stdio.h>

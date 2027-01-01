@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_m68k.pas — 68000 core unit tests.  Ported from tests/test_m68k.c }
 program test_m68k;
 

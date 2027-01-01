@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_machine.pas — machine lifecycle, run loop.  Ported from src/machine.c. }
 unit st_machine;
 

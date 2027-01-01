@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* io.c — I/O page dispatch (0xFF8000-0xFFFFFF) */
 #include "machine.h"
 

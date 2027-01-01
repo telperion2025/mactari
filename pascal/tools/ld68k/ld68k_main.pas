@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { ld68k_main.pas — linker for .o68 object files.  Ported from tools/ld68k/src/main.c
   usage: ld68k [-o out] [--prg] [-T addr] [-D addr] [-B addr] file.o68 ...
   Build: fpc -O2 -Fu../asm68k ld68k_main.pas }

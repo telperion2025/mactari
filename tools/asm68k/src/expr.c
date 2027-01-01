@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* expr.c — expression evaluation (recursive descent, char level)
  *
  * Precedence (low to high):  |  ^  &  << >>  + -  * / %  unary  primary

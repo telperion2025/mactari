@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* blitter.h — Atari ST blitter (STE/Mega ST) */
 #ifndef BLITTER_H
 #define BLITTER_H

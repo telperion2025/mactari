@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { asm_types.pas — assembler data structures.  Ported from tools/asm68k/include/asm68k.h
   and src/internal.h }
 unit asm_types;

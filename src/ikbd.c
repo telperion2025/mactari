@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* ikbd.c — 6850 ACIA + IKBD keyboard/mouse/joystick protocol */
 #include "machine.h"
 #include <string.h>

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_asm.c — directives, symbols, fixpoint convergence, error handling */
 #include "asm68k.h"
 #include <stdio.h>

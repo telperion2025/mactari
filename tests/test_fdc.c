@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_fdc.c — WD1772 + DMA read sector from a .ST image */
 #include "machine.h"
 #include <stdio.h>

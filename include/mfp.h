@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* mfp.h — Motorola 68901 MFP */
 #ifndef MFP_H
 #define MFP_H

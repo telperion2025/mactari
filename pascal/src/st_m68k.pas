@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_m68k.pas — Motorola 68000 CPU core: state, exceptions, main step,
   EA decode, flags, and the full instruction decoder.
   Ported from src/m68k_core.c and src/m68k_ops.c (computed-goto dispatch

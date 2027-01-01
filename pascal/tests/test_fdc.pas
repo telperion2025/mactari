@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_fdc.pas — WD1772 + DMA read sector from a .ST image.  Ported from tests/test_fdc.c }
 program test_fdc;
 

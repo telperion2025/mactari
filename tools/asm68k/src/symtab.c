@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* symtab.c — case-sensitive symbol table, open addressing, FNV-1a */
 #include "asm68k.h"
 #include <stdlib.h>

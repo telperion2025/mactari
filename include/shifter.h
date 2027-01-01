@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* shifter.h — Shifter + GLUE video */
 #ifndef SHIFTER_H
 #define SHIFTER_H

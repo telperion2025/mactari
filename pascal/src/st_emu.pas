@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_emu.pas — headless host: load flat binary/ROM, run frames, dump PPM.
   Ported from src/main.c.  Build: fpc -O2 st_emu.pas }
 program st_emu;

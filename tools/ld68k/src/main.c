@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* ld68k — linker for .o68 object files (see ../asm68k/include/o68.h)
  *
  * usage: ld68k [-o out] [--prg] [-T addr] [-D addr] [-B addr] file.o68 ...

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_link.pas — assemble mod_main.s + mod_video.s with the Pascal asm68k,
   link with the Pascal ld68k, run on the Pascal emulator.  Ported from test_link.c.
   Usage: test_link [dir-with-linked_demo.bin/prg] }

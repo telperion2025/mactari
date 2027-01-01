@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* m68k.h — Motorola 68000 CPU core */
 #ifndef M68K_H
 #define M68K_H

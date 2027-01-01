@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_video.pas — shifter frame timing + PSG smoke test.  Ported from tests/test_video.c }
 program test_video;
 

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_ikbd.pas — 6850 ACIA + IKBD protocol.  Ported from src/ikbd.c. }
 unit st_ikbd;
 

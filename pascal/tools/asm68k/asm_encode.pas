@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { asm_encode.pas — effective-address parsing and instruction encoding.
   Ported from tools/asm68k/src/encode.c }
 unit asm_encode;

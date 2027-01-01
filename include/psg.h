@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* psg.h — YM2149 */
 #ifndef PSG_H
 #define PSG_H

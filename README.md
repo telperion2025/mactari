@@ -90,3 +90,7 @@ tools/asm68k/build/asm68k -o demo.bin tools/asm68k/examples/vbl_demo.s
 - FDC timing is functional, not cycle-exact (no `.STX`/fuzzy-sector support yet).
 - CPU cycle counts are approximate per-instruction, not per-bus-cycle exact.
 - No GUI frontend yet — headless only (PPM/raw audio out).
+
+## Licence
+
+Copyright (c) 2026 Andrew Christison, under the GNU General Public License, version 2 or later: see [LICENSE](LICENSE). The blitter is based on EmuTOS's, which decides the licence: see [NOTICE](NOTICE).

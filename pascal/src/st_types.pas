@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_types.pas — shared record types for the Pascal port of the Atari ST
   emulator.  Mirrors include/*.h from the C implementation. }
 unit st_types;

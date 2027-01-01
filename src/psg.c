@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* psg.c — YM2149 PSG emulation */
 #include "machine.h"
 #include <string.h>

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { asm_expr.pas — expression evaluation (recursive descent, PChar level).
   Ported from tools/asm68k/src/expr.c }
 unit asm_expr;

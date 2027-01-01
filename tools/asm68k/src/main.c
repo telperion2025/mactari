@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* main.c — asm68k command line: assemble a .s file to a flat binary */
 #include "asm68k.h"
 #include <stdio.h>

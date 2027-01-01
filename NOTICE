@@ -1,0 +1,18 @@
+mactari, an Atari ST emulator
+Copyright (c) 2026 Andrew Christison
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License, version 2 or, at your option, any
+later version. See LICENSE. It comes with no warranty.
+
+It is under the GPL because the blitter is a port of code from EmuTOS:
+
+  src/blitter.c, pascal/src/st_blitter.pas
+      based on do_blit() in EmuTOS's vdi/vdi_raster.c
+      Copyright 2002 Joachim Hoenig (blitter)
+      Copyright 2003-2025 The EmuTOS development team
+      GPL, version 2 or at your option any later version
+
+  build/emutos.img
+      a build of EmuTOS, by the EmuTOS development team, under the same
+      licence. Its source is at https://github.com/emutos/emutos

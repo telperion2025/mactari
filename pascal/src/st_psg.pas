@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_psg.pas — YM2149 PSG.  Ported from src/psg.c. }
 unit st_psg;
 

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* m68k_ops.c — 68000 instruction decoder */
 #include "machine.h"
 #include <string.h>

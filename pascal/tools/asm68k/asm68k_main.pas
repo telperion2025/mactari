@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { asm68k_main.pas — asm68k command line.  Ported from tools/asm68k/src/main.c
   Build: fpc -O2 asm68k_main.pas }
 program asm68k_main;

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_mfp.pas — MFP timer C 200 Hz interrupt test.  Ported from tests/test_mfp.c }
 program test_mfp;
 

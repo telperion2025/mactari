@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* shifter.c — Shifter + GLUE video emulation (stock ST) */
 #include "machine.h"
 #include <string.h>

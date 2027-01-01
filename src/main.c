@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* main.c — headless host: load flat binary, run frames, dump PPM framebuffer */
 #include "machine.h"
 #include <stdlib.h>
