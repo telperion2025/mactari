@@ -54,6 +54,9 @@ static int hconfig_set(HostConfig *c, const char *key, const char *val) {
     if (!strcmp(key, "pal")) {
         if (parse_bool(val, &b) != 0) return -1;
         c->pal = b;
+    } else if (!strcmp(key, "mono")) {
+        if (parse_bool(val, &b) != 0) return -1;
+        c->mono = b;
     } else if (!strcmp(key, "ram")) {
         if (parse_u32(val, &u) != 0) return -1;
         c->ram_kb = u;
@@ -154,6 +157,7 @@ int hconfig_parse_args(HostConfig *c, int argc, char **argv) {
         if (!strcmp(argv[i], "--config") && i + 1 < argc) { i++; continue; }
         else if (!strcmp(argv[i], "--pal")) c->pal = 1;
         else if (!strcmp(argv[i], "--ntsc")) c->pal = 0;
+        else if (!strcmp(argv[i], "--mono")) c->mono = 1;
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) {
             if (parse_u32(argv[++i], &u) != 0) return -1;
             c->ram_kb = u;

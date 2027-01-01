@@ -15,7 +15,9 @@ Implemented and unit-tested:
   `0xFA0000`, I/O page at `0xFF8000`
 - **Shifter/GLUE video** — low/mid/high-res rendering, 16-entry 12-bit palette,
   PAL 313-line / NTSC 263-line frames at 512 cycles/line, HBL (IPL 2, `$68`)
-  and VBL (IPL 4, `$70`) autovector pulses, RGBA framebuffer
+  and VBL (IPL 4, `$70`) autovector pulses, RGBA framebuffer, and the **mono
+  high-res 71 Hz mode** (`--mono`: GPIP7 mono detect, 224 cycles/line x 501
+  lines ~71.5 Hz, 640x400 1bpp rendering — EmuTOS boots its mono desktop)
 - **MFP 68901** — timers A–D with prescalers, GPIP lines, IER/IPR/IMR/ISR,
   vector base `$40` (Timer C 200 Hz = `$114`, FDC = `$11C`, ACIA = `$118`,
   Blitter done = `$10C`), level-6 IRQ with IACK vector, and the **USART
@@ -77,7 +79,8 @@ Benchmark (`./build/st-emu --bench 500000000`, DBRA stress loop on an M4):
 ./build/st-emu --rom tos.img --frames 100 --ppm big.ppm --scale 2       # 2x upscaled dump
 ```
 
-Options: `--pal/--ntsc`, `--ram KB`, `--rom FILE`, `--bin FILE --load ADDR`,
+Options: `--pal/--ntsc`, `--mono` (mono monitor: 71 Hz high-res video mode),
+`--ram KB`, `--rom FILE`, `--bin FILE --load ADDR`,
 `--floppy0/--floppy1 FILE`, `--hd FILE`, `--frames N`, `--cycles N`,
 `--ppm FILE`, `--audio FILE`, `--save-state FILE`, `--load-state FILE`,
 `--debug`, `--bench CYCLES`, plus M7 additions: `--config FILE`,
@@ -90,7 +93,7 @@ loop back into the receiver).
 **Configuration file** (`--config FILE`): `key=value` lines, `#` comments,
 blank lines ignored. Keys match the long options without `--`: `pal`,
 `ram` (KB), `rom`, `bin`, `load`, `floppy0`, `floppy1`, `hd`, `frames`,
-`cycles`, `ppm`, `audio`, `save_state`, `load_state`, `debug`,
+`cycles`, `ppm`, `audio`, `save_state`, `load_state`, `debug`, `mono`,
 `realtime`, `scale`, `bench`, `serial_tx`, `serial_rx`, `serial_loopback`.
 Booleans accept `1/0/true/false/yes/no/on/off`.
 Precedence: defaults < config file < command line (CLI always wins,

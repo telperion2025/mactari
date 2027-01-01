@@ -43,6 +43,7 @@ begin
   f^.reg[MFP_VR] := $40;
   f^.irq_line := 0;
   f^.gpireg := $FF;
+  if m^.machine_mono <> 0 then f^.gpireg := Byte(f^.gpireg and $7F);  { GPIP7: mono monitor detected (active low) }
   f^.tsr := MFP_TSR_EMPTY;  { transmitter buffer empty (tx disabled) }
   m^.cpu.ipl := 0;
 end;

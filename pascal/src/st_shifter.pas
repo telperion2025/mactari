@@ -13,6 +13,13 @@ uses
 
 const
   CYCLES_PER_LINE = 512;
+  { mono high-res video mode (mirrors include/shifter.h): 224 cycles per
+    line, 501 lines per frame (~71.5 Hz at the PAL clock), visible lines
+    34..433 = 400 rows of 640x1bpp }
+  MONO_CYCLES_PER_LINE = 224;
+  MONO_LINES = 501;
+  MONO_VIS_TOP = 34;
+  MONO_VIS_LINES = 400;
 
 procedure shifter_reset(m: PMachine);
 procedure shifter_write(m: PMachine; a: LongWord; v: Word);
@@ -27,7 +34,15 @@ implementation
 
 function lines_for(m: PMachine): Integer;
 begin
-  if m^.machine_pal <> 0 then Result := 313 else Result := 263;
+  if m^.shifter.mono <> 0 then Result := MONO_LINES
+  else if m^.machine_pal <> 0 then Result := 313
+  else Result := 263;
+end;
+
+function line_cycles(m: PMachine): Integer;
+begin
+  if m^.shifter.mono <> 0 then Result := MONO_CYCLES_PER_LINE
+  else Result := CYCLES_PER_LINE;
 end;
 
 function shifter_lines(m: PMachine): Integer;
@@ -37,7 +52,7 @@ end;
 
 function shifter_frame_cycles(m: PMachine): LongWord;
 begin
-  Result := LongWord(lines_for(m)) * CYCLES_PER_LINE;
+  Result := LongWord(lines_for(m)) * LongWord(line_cycles(m));
 end;
 
 procedure shifter_reset(m: PMachine);
@@ -52,7 +67,7 @@ begin
   s^.line := 0;
   s^.cycle_in_line := 0;
   s^.frame := 0;
-  s^.mono := 0;
+  s^.mono := m^.machine_mono;  { mono monitor attached -> 71 Hz high-res mode }
   for i := 0 to 15 do
     s^.palette[i] := 0;
 end;
@@ -84,7 +99,12 @@ begin
     s^.palette[(a - $FF8240) div 2] := v and $FFF;
     Exit;
   end;
-  if a = $FF8260 then begin s^.resolution := v and 1; Exit; end;
+  if a = $FF8260 then
+  begin
+    if s^.mono <> 0 then s^.resolution := v and 3
+    else s^.resolution := v and 1;
+    Exit;
+  end;
   if a = $FF8262 then begin s^.sync := v and $FF; Exit; end;
   if a = $FF8201 then begin s^.base := (s^.base and $00FFFF) or (LongWord(v and $FF) shl 16); Exit; end;
   if a = $FF8203 then begin s^.base := (s^.base and $FF00FF) or (LongWord(v and $FF) shl 8); Exit; end;
@@ -109,6 +129,27 @@ var
 begin
   s := @m^.shifter;
   line := s^.line;
+  if s^.mono <> 0 then
+  begin
+    { high-res mono 640x400: visible lines 34..433 map to fb rows 0..399,
+      80 bytes per line, 1 bit per pixel (bit set = black ink on white
+      paper).  Border lines are outside the fb. }
+    if (line < MONO_VIS_TOP) or (line >= MONO_VIS_TOP + MONO_VIS_LINES) then Exit;
+    row := line - MONO_VIS_TOP;
+    addr := s^.base + LongWord(row) * 80;
+    for x := 0 to 639 do
+    begin
+      wordidx := x div 16;
+      bit := 15 - (x mod 16);
+      w := bus_read16(m, addr + LongWord(wordidx) * 2);
+      on := (w shr bit) and 1;
+      if on <> 0 then begin c[0] := 0; c[1] := 0; c[2] := 0; end
+      else begin c[0] := 255; c[1] := 255; c[2] := 255; end;
+      c[3] := 255;
+      Move(c[0], s^.fb[(row * FB_WIDTH + x) * 4], 4);
+    end;
+    Exit;
+  end;
   if m^.machine_pal <> 0 then vis_top := 63 else vis_top := 47;
   vis_lines := 200;
   if (line < vis_top) or (line >= vis_top + vis_lines) then
@@ -216,7 +257,7 @@ begin
   s := @m^.shifter;
   while cycles > 0 do
   begin
-    to_line_end := CYCLES_PER_LINE - s^.cycle_in_line;
+    to_line_end := line_cycles(m) - s^.cycle_in_line;
     if QWord(to_line_end) > cycles then
     begin
       Inc(s^.cycle_in_line, Integer(cycles));

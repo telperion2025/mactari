@@ -33,6 +33,7 @@ var
   { host configuration (mirrors HostConfig in include/host.h; ram is in
     bytes here, the config file and --ram take KB like the C host) }
   pal: Integer;
+  mono: Integer;
   ram: LongWord;
   rom, bin, ppm, audio: string;
   fl0, fl1, hd: string;
@@ -56,7 +57,7 @@ var
 procedure usage(const p: string);
 begin
   WriteLn(StdErr,
-    'usage: ' + p + ' [--config FILE] [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]' + LineEnding +
+    'usage: ' + p + ' [--config FILE] [--pal|--ntsc] [--mono] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]' + LineEnding +
     '          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]' + LineEnding +
     '          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]' + LineEnding +
     '          [--save-state FILE] [--load-state FILE]' + LineEnding +
@@ -129,6 +130,11 @@ begin
   begin
     if not parse_bool(val, b) then Exit(False);
     pal := b;
+  end
+  else if key = 'mono' then
+  begin
+    if not parse_bool(val, b) then Exit(False);
+    mono := b;
   end
   else if key = 'ram' then
   begin
@@ -338,6 +344,7 @@ var
   arg, pace_mode: string;
 begin
   pal := 1;
+  mono := 0;
   ram := 1024 * 1024;
   rom := ''; bin := ''; ppm := ''; audio := '';
   fl0 := ''; fl1 := ''; hd := '';
@@ -360,6 +367,7 @@ begin
     if (arg = '--config') and (i + 1 <= ParamCount) then Inc(i)
     else if arg = '--pal' then pal := 1
     else if arg = '--ntsc' then pal := 0
+    else if arg = '--mono' then mono := 1
     else if (arg = '--ram') and (i + 1 <= ParamCount) then begin Inc(i); ram := LongWord(StrToInt64Def(ParamStr(i), 0)) * 1024; end
     else if (arg = '--rom') and (i + 1 <= ParamCount) then begin Inc(i); rom := ParamStr(i); end
     else if (arg = '--bin') and (i + 1 <= ParamCount) then begin Inc(i); bin := ParamStr(i); end
@@ -392,6 +400,7 @@ begin
   end;
 
   m := machine_create(pal, ram);
+  m^.machine_mono := mono;  { applied at reset; a loaded state carries its own video mode }
   m^.frame_done := @on_frame;
 
   if load_state <> '' then

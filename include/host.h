@@ -13,6 +13,7 @@
 
 typedef struct HostConfig {
     int      pal;                   /* 1 = PAL 50 Hz, 0 = NTSC 60 Hz */
+    int      mono;                  /* 1 = mono monitor attached (71 Hz high-res) */
     uint32_t ram_kb;
     char     rom[HOST_PATH_MAX];
     char     bin[HOST_PATH_MAX];
