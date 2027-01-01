@@ -14,6 +14,8 @@ typedef struct Mfp {
     int gpip_state;            /* external lines (bit5=FDC/HDC, bit4=ACIA, bit3=blitter) */
     uint64_t next_timer_evt;   /* scheduler deadline */
     int irq_line;              /* current IPL contribution (6 or 0) */
+    double mfp_acc;            /* fractional MFP-clock accumulator (bulk advance) */
+    int psc[4];                /* per-timer prescale counters (bulk advance) */
 } Mfp;
 
 struct Machine;

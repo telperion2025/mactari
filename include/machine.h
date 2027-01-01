@@ -82,6 +82,7 @@ struct Machine {
 
 Machine *machine_create(int pal, uint32_t ram_size);
 void     machine_destroy(Machine *m);
+void     machine_relink_hooks(Machine *m); /* re-link cpu.m/iack after state load */
 void     machine_reset(Machine *m);
 /* run until at least `cycles` CPU cycles have elapsed */
 void     machine_run(Machine *m, uint64_t cycles);

@@ -98,13 +98,11 @@ void mfp_tick(Machine *m) {
     mfp_advance(m, MFP_CYCLES_PER_CPU);
 }
 
-/* fractional accumulator lives here */
-static double mfp_acc;
 void mfp_advance(Machine *m, double mfp_cycles) {
     Mfp *f = &m->mfp;
-    mfp_acc += mfp_cycles;
-    while (mfp_acc >= 1.0) {
-        mfp_acc -= 1.0;
+    f->mfp_acc += mfp_cycles;
+    while (f->mfp_acc >= 1.0) {
+        f->mfp_acc -= 1.0;
         for (int t = 0; t < 4; t++) {
             /* TCDCR packs timers C (high nibble) and D (low nibble) */
             uint8_t tcr;
@@ -116,11 +114,8 @@ void mfp_advance(Machine *m, double mfp_cycles) {
             int event_mode = (tcr >> 3) & 1;
             if (ps == 0 || event_mode) continue; /* stopped or event-count */
             int div = prescale_tab[ps];
-            /* prescale counter stored in high byte of tdr? use separate array via reg hack: */
-            /* we keep prescale counters in tcount high bits is messy; use static array */
-            extern int mfp_psc[4];
-            if (++mfp_psc[t] >= div) {
-                mfp_psc[t] = 0;
+            if (++f->psc[t] >= div) {
+                f->psc[t] = 0;
                 if (f->tcount[t] > 0) f->tcount[t]--;
                 if (f->tcount[t] == 0) {
                     f->tcount[t] = f->tdr[t] ? f->tdr[t] : 256;
@@ -130,8 +125,6 @@ void mfp_advance(Machine *m, double mfp_cycles) {
         }
     }
 }
-int mfp_psc[4];
-
 /* called by CPU iack at level 6 */
 int mfp_iack(Machine *m) {
     Mfp *f = &m->mfp;

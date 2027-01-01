@@ -32,6 +32,12 @@ void machine_destroy(Machine *m) {
     free(m);
 }
 
+/* re-link CPU back-pointers after a state load (they are not serialized) */
+void machine_relink_hooks(Machine *m) {
+    m->cpu.m = m;
+    m->cpu.iack = machine_iack;
+}
+
 /* ---------- scheduler ---------- */
 void sched_reset(Machine *m) { m->ev_count = 0; }
 
