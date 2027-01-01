@@ -266,6 +266,9 @@ type
     rom_base: LongWord;
     rom_loaded: Integer;
     machine_pal: Integer;
+    machine_mono: Integer;   { 1 = mono monitor attached (71 Hz high-res);
+                               host config applied at reset — runtime state
+                               lives in shifter.mono/GPIP7 (serialized) }
     low_rom_overlay: Integer;
     st_mmu_config: Byte;   { ST MMU memory config register at 0xFF8001 }
 
