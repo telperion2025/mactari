@@ -1394,10 +1394,11 @@ begin
     c^.pc := target;
     Exit;
   end;
-  { CHK.W <ea>,Dn : 0100 ddd 100 mmm rrr (bits 8-6 = 100; ss=111 is LEA below) }
+  { CHK.W <ea>,Dn : 0100 ddd 110 mmm rrr (bits 8-6 = 110, base $4180 —
+    verified against Musashi; $4100-base is 68020+ CHK.L, not 68000) }
   m7 := (op shr 3) and 7;
   r7 := op and 7;
-  if (op and $F1C0) = $4100 then
+  if (op and $F1C0) = $4180 then
   begin
     dn := (op shr 9) and 7;
     e := m68k_decode_ea_pub(c, m7, r7, 2);
