@@ -28,6 +28,7 @@ static void mfp_update_irq(Machine *m) {
 
 static void mfp_set_pending(Machine *m, int source, int on) {
     Mfp *f = &m->mfp;
+    if (on) dbg_log(m, DBG_EV_MFP_TIMER, source);
     /* IPRA covers sources 15..8, IPRB sources 7..0; bit position = source & 7 */
     if (source >= 8) {
         int bit = source - 8;

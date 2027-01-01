@@ -10,7 +10,7 @@ static void usage(const char *p) {
         "usage: %s [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]\n"
         "          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]\n"
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
-        "          [--save-state FILE] [--load-state FILE]\n"
+        "          [--save-state FILE] [--load-state FILE] [--debug]\n"
         "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n", p);
 }
 
@@ -28,6 +28,7 @@ int main(int argc, char **argv) {
     const char *rom = NULL, *bin = NULL, *ppm = NULL, *audio = NULL;
     const char *fl0 = NULL, *fl1 = NULL, *hd = NULL;
     const char *save_state = NULL, *load_state = NULL;
+    int debug = 0;
     uint32_t load_addr = 0;
     long frames = 5, cycles = 0, bench = 0;
 
@@ -47,6 +48,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--audio") && i + 1 < argc) audio = argv[++i];
         else if (!strcmp(argv[i], "--save-state") && i + 1 < argc) save_state = argv[++i];
         else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_state = argv[++i];
+        else if (!strcmp(argv[i], "--debug")) debug = 1;
         else if (!strcmp(argv[i], "--trace")) { }
         else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atol(argv[++i]);
         else { usage(argv[0]); return 1; }
@@ -119,7 +121,9 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    if (cycles > 0) machine_run(m, (uint64_t)cycles);
+    if (debug) {
+        dbg_repl(m);
+    } else if (cycles > 0) machine_run(m, (uint64_t)cycles);
     else for (long i = 0; i < frames; i++) machine_run_frame(m);
 
     fprintf(stderr, "ran %llu cycles, %d frames, pc=%06X\n",

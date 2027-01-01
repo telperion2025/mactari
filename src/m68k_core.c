@@ -110,6 +110,11 @@ static void enter_supervisor_stack(M68k *c) {
 
 void m68k_raise_exception(M68k *c, int vec) {
     uint16_t old_sr = c->sr;
+    if (vec < 24 && c->m && c->m->dbg_break_exception) {
+        /* genuine exceptions only; interrupts (vec 24-31) don't stop */
+        c->m->dbg_stop = DBG_STOP_EXCEPTION;
+        dbg_log(c->m, DBG_EV_EXCEPTION, vec);
+    }
     /* 68000 stacked PC: illegal/privilege/lineA/lineF stack the address of
        the offending instruction; all other exceptions stack the next PC. */
     uint32_t stack_pc = c->pc;
@@ -131,6 +136,10 @@ void m68k_raise_exception(M68k *c, int vec) {
 void m68k_raise_bus_error(M68k *c, uint32_t pc) {
     Machine *m = c->m;
     uint32_t addr = m->bus_error_addr;
+    if (m->dbg_break_exception) {
+        m->dbg_stop = DBG_STOP_EXCEPTION;
+        dbg_log(m, DBG_EV_BUS_ERROR, (int32_t)addr);
+    }
     int write = m->bus_error_write;
     int size = m->bus_error_size;
     uint16_t old_sr = c->sr;

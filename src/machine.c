@@ -98,21 +98,32 @@ void machine_reset(Machine *m) {
     m->cycles = 0;
 }
 
+/* execute exactly one instruction plus the peripheral bulk advance */
+void machine_step(Machine *m) {
+    uint64_t before = m->cycles;
+    m68k_step(&m->cpu);
+    uint64_t used = m->cycles - before;
+    if (used == 0) used = 4;
+    sched_run_due(m);
+    /* bulk-advance peripherals once per instruction (not per cycle) */
+    shifter_advance(m, used);
+    mfp_advance(m, (double)used * MFP_CYCLES_PER_CPU);
+    psg_advance(m, used);
+    fdc_advance(m, used);
+    ikbd_advance(m, used);
+    blitter_advance(m, used);
+}
+
 void machine_run(Machine *m, uint64_t cycles) {
     uint64_t target = m->cycles + cycles;
     while (m->cycles < target) {
-        uint64_t before = m->cycles;
-        m68k_step(&m->cpu);
-        uint64_t used = m->cycles - before;
-        if (used == 0) used = 4;
-        sched_run_due(m);
-        /* bulk-advance peripherals once per instruction (not per cycle) */
-        shifter_advance(m, used);
-        mfp_advance(m, (double)used * MFP_CYCLES_PER_CPU);
-        psg_advance(m, used);
-        fdc_advance(m, used);
-        ikbd_advance(m, used);
-        blitter_advance(m, used);
+        if (m->dbg_bp_count && dbg_is_breakpoint(m, m->cpu.pc)) {
+            m->dbg_stop = DBG_STOP_BP;
+            dbg_log(m, DBG_EV_BREAKPOINT, (int32_t)m->cpu.pc);
+            break;
+        }
+        machine_step(m);
+        if (m->dbg_stop) break;
     }
 }
 

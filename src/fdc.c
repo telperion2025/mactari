@@ -99,6 +99,7 @@ static void fdc_type1_done(Machine *m) {
 static void fdc_complete_cmd(Machine *m) {
     Fdc *f = &m->fdc;
     f->status &= ~0x01; /* not busy */
+    dbg_log(m, DBG_EV_FDC_CMD, f->cmd);
     fdc_irq(m, 1);
 }
 
