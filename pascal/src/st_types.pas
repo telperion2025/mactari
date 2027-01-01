@@ -196,6 +196,8 @@ type
     img: array[0..1] of File;
     img_name: array[0..1] of string;
     present: array[0..1] of Integer;
+    img_readonly: array[0..1] of Integer; { 1 = MSA-decoded temp image (write-protect) }
+    img_tmpname: array[0..1] of string;   { Pascal-only: temp file path for MSA decode }
     cur_drive: Integer;
     cur_side: Integer;
     selected: Integer;      { a drive is currently selected via PSG port A }

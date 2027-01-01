@@ -28,6 +28,12 @@ procedure fdc_close(m: PMachine);
 
 implementation
 
+uses
+  SysUtils, BaseUnix;   { GetTempDir/DeleteFile/IntToStr, fpGetPid }
+
+var
+  msa_counter: Integer = 0;
+
 procedure fdc_reset(m: PMachine);
 var
   f: PFdc;
@@ -59,7 +65,10 @@ begin
     if f^.present[i] <> 0 then
     begin
       Close(f^.img[i]);
+      if f^.img_readonly[i] <> 0 then DeleteFile(f^.img_tmpname[i]);
       f^.present[i] := 0;
+      f^.img_readonly[i] := 0;
+      f^.img_tmpname[i] := '';
     end;
   if f^.hd_name <> '' then
   begin
@@ -95,21 +104,172 @@ begin
   Result := True;
 end;
 
+{ MSA (Magic Shadow Archiver) support, ported from src/fdc.c.
+  Format (all words big-endian): header = magic $0E0F, sectors/track,
+  sides-1, starting track, ending track; then one block per track+side
+  in alternating side order: word data length + data. Length = 512*spt
+  means a raw track; shorter means RLE ($E5 <byte> <word count BE> runs,
+  everything else literal). The decode lands in a temp file in absolute
+  .ST layout (tracks before the starting track zero-filled) and is
+  read-only: writes get the WD1772 write-protect error. }
+
+function msa_tmpname(drive: Integer): string;
+begin
+  Inc(msa_counter);
+  Result := GetTempDir + 'mactari_msa_' + IntToStr(fpGetPid) + '_' +
+    IntToStr(drive) + '_' + IntToStr(msa_counter) + '.tmp';
+end;
+
+function msa_open(m: PMachine; drive: Integer; const path: string): Integer;
+var
+  f: PFdc;
+  fin, fout: File;
+  hdr: array[0..9] of Byte;
+  lenb: array[0..1] of Byte;
+  zero: array[0..ST_SECTOR - 1] of Byte;
+  buf, raw: array of Byte;
+  spt, sides, trk0, trk1, t, s, track_bytes: Integer;
+  len, n, i, produced, c, d, run: Integer;
+  tmp: string;
+
+  procedure fail;
+  begin
+    Close(fin);
+    Close(fout);
+    DeleteFile(tmp);
+  end;
+
+begin
+  f := @m^.fdc;
+  Result := -1;
+  Assign(fin, path);
+  {$I-} Reset(fin, 1); {$I+}
+  if IOResult <> 0 then Exit;
+  n := 0;
+  BlockRead(fin, hdr[0], 10, n);
+  if n <> 10 then begin Close(fin); Exit; end;
+  spt := (hdr[2] shl 8) or hdr[3];
+  sides := ((hdr[4] shl 8) or hdr[5]) + 1;
+  trk0 := (hdr[6] shl 8) or hdr[7];
+  trk1 := (hdr[8] shl 8) or hdr[9];
+  if (spt < 1) or (spt > 32) or (sides < 1) or (sides > 2) or
+     (trk0 > trk1) or (trk1 > 255) then
+  begin
+    Close(fin);
+    Exit;
+  end;
+  track_bytes := spt * ST_SECTOR;
+  SetLength(buf, track_bytes);
+  tmp := msa_tmpname(drive);
+  Assign(fout, tmp);
+  {$I-} Rewrite(fout, 1); {$I+}
+  if IOResult <> 0 then begin Close(fin); Exit; end;
+
+  FillChar(zero[0], ST_SECTOR, 0);
+  { zero-fill tracks before the starting track (absolute offsets) }
+  for t := 0 to trk0 * sides - 1 do
+    for s := 0 to spt - 1 do
+      BlockWrite(fout, zero[0], ST_SECTOR);
+
+  for t := trk0 to trk1 do
+    for s := 0 to sides - 1 do
+    begin
+      n := 0;
+      BlockRead(fin, lenb[0], 2, n);
+      if n <> 2 then begin fail; Exit; end;
+      len := (lenb[0] shl 8) or lenb[1];
+      if len = track_bytes then
+      begin
+        { uncompressed track }
+        n := 0;
+        BlockRead(fin, buf[0], track_bytes, n);
+        if n <> track_bytes then begin fail; Exit; end;
+      end
+      else if len < track_bytes then
+      begin
+        { RLE-compressed track: decode from a memory copy of the data }
+        SetLength(raw, len);
+        n := 0;
+        if len > 0 then BlockRead(fin, raw[0], len, n);
+        if n <> len then begin fail; Exit; end;
+        produced := 0;
+        i := 0;
+        while (i < len) and (produced < track_bytes) do
+        begin
+          c := raw[i];
+          Inc(i);
+          if c <> $E5 then
+          begin
+            buf[produced] := c;
+            Inc(produced);
+          end
+          else
+          begin
+            if i + 2 >= len then begin fail; Exit; end;
+            d := raw[i];
+            run := (raw[i + 1] shl 8) or raw[i + 2];
+            Inc(i, 3);
+            if (run < 1) or (produced + run > track_bytes) then begin fail; Exit; end;
+            FillChar(buf[produced], run, Byte(d));
+            Inc(produced, run);
+          end;
+        end;
+        if produced <> track_bytes then begin fail; Exit; end; { under-run }
+      end
+      else
+      begin
+        fail; { length larger than a whole track: corrupt }
+        Exit;
+      end;
+      BlockWrite(fout, buf[0], track_bytes);
+    end;
+
+  Close(fin);
+  Close(fout);
+  { reopen the temp file read-only as the drive image }
+  Assign(f^.img[drive], tmp);
+  FileMode := 0;
+  {$I-} Reset(f^.img[drive], 1); {$I+}
+  if IOResult <> 0 then begin DeleteFile(tmp); Exit; end;
+  f^.img_name[drive] := path;
+  f^.img_tmpname[drive] := tmp;
+  f^.geom_spt[drive] := spt;
+  f^.geom_heads[drive] := sides;
+  f^.geom_tracks[drive] := trk1 + 1;
+  f^.present[drive] := 1;
+  f^.img_readonly[drive] := 1;
+  Result := 0;
+end;
+
 function fdc_open_image(m: PMachine; drive: Integer; const path: string): Integer;
 var
   f: PFdc;
+  magic: array[0..1] of Byte;
+  n: Integer;
 begin
   f := @m^.fdc;
   if (drive < 0) or (drive > 1) then Exit(-1);
   if f^.present[drive] <> 0 then
   begin
     Close(f^.img[drive]);
+    if f^.img_readonly[drive] <> 0 then DeleteFile(f^.img_tmpname[drive]);
     f^.present[drive] := 0;
   end;
+  f^.img_readonly[drive] := 0;
+  f^.img_tmpname[drive] := '';
+  f^.img_name[drive] := '';
   if not open_rw(f^.img[drive], path) then Exit(-1);
+  { MSA auto-detect by magic $0E0F (same convention as other emulators) }
+  n := 0;
+  BlockRead(f^.img[drive], magic[0], 2, n);
+  if (n = 2) and (magic[0] = $0E) and (magic[1] = $0F) then
+  begin
+    Close(f^.img[drive]);
+    Exit(msa_open(m, drive, path));
+  end;
+  Seek(f^.img[drive], 0);
   f^.img_name[drive] := path;
-  f^.present[drive] := 1;
-  detect_geom(f, drive);
+  detect_geom(f, drive); { sets present := 1 }
   Result := 0;
 end;
 
@@ -137,8 +297,11 @@ begin
   if f^.present[drive] <> 0 then
   begin
     Close(f^.img[drive]);
+    if f^.img_readonly[drive] <> 0 then DeleteFile(f^.img_tmpname[drive]);
     f^.present[drive] := 0;
   end;
+  f^.img_readonly[drive] := 0;
+  f^.img_tmpname[drive] := '';
   f^.img_name[drive] := '';
   if f^.cur_drive = drive then
   begin
@@ -237,6 +400,13 @@ var
   f: PFdc;
 begin
   f := @m^.fdc;
+  if f^.img_readonly[f^.cur_drive] <> 0 then
+  begin
+    { MSA image: write-protect error (WD1772 status bit 6) }
+    f^.status := f^.status or $40;
+    fdc_complete_cmd(m);
+    Exit;
+  end;
   f^.sector_bytes_left := ST_SECTOR;
   f^.dma_active := 1;
   f^.drq := 1;
