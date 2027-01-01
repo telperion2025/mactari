@@ -86,21 +86,48 @@ begin
 end;
 
 { ---------- USART (RS-232) ----------
-  Stub semantics (mirrors src/mfp.c; spec 12 "minimal viable"):
-  UCR keeps the line format in reg[MFP_UCR]; RSR/TSR bit 0 are the
-  receiver/transmitter enable bits; TSR bit7 (buffer empty) tracks
-  tx_pending, RSR bit7 (buffer full) tracks rx_full.  A tx byte is
-  delivered to the host (m^.serial_tx) and/or looped back after a fixed
-  character time; writing UDR while a byte is in flight flushes the
-  previous byte immediately.  Interrupts: I12 rx full, I11 rx overrun,
-  I10 tx empty (I9 tx error not modelled). }
+  Semantics mirror src/mfp.c (MC68901 datasheet + Atari ST Internals;
+  enable-bit layout confirmed against an EmuTOS boot trace).  UCR keeps
+  the line format; RSR/TSR bit 0 are the receiver/transmitter enable
+  bits; TSR bit7 (buffer empty) tracks tx_pending, RSR bit7 (buffer
+  full) tracks rx_full.  Baud-accurate clocking: when timer D runs in
+  delay mode (the ST baud generator), each timer D expiry advances the
+  USART bit clock (16 expiries per bit when UCR bit7 sets /16) and a
+  char completes after start+data+parity+stop bit times from the UCR
+  format; when timer D is stopped a fixed legacy char time is used.
+  Interrupts: I12 rx full, I11 rx overrun, I10 tx empty (I9 not
+  modelled). }
 
-procedure serial_rx_push(m: PMachine; b: Byte);
+{ timer D (baud generator) running in delay mode?  TCDCR low nibble. }
+function usart_timer_d_running(f: PMfp): Boolean;
 var
-  f: ^Mfp;
+  tcr: Byte;
+begin
+  tcr := f^.reg[MFP_TCDCR] and $F;
+  Result := ((tcr and 7) <> 0) and ((tcr and 8) = 0);
+end;
+
+{ bits per char from the UCR format: start + data + parity + stop }
+function usart_bits_per_char(f: PMfp): Integer;
+var
+  ucr: Byte;
+  data, stop, stops, parity: Integer;
+begin
+  ucr := f^.reg[MFP_UCR];
+  data := 8 - ((ucr shr 5) and 3);            { bits 6-5: 00=8 .. 11=5 }
+  stop := (ucr shr 3) and 3;                  { bits 4-3 }
+  if stop = 0 then stops := 1
+  else if stop = 2 then stops := 2             { 1.5 -> 2 }
+  else stops := stop;
+  if (ucr and $04) <> 0 then parity := 1 else parity := 0;
+  Result := 1 + data + parity + stops;
+end;
+
+procedure usart_rx_land_byte(m: PMachine; b: Byte);
+var
+  f: PMfp;
 begin
   f := @m^.mfp;
-  if (f^.rsr and MFP_RSR_ENABLE) = 0 then Exit;  { receiver disabled: drop }
   if f^.rx_full <> 0 then
   begin
     f^.rsr := Byte(f^.rsr or MFP_RSR_OVERRUN);
@@ -114,7 +141,7 @@ end;
 
 procedure serial_tx_deliver(m: PMachine);
 var
-  f: ^Mfp;
+  f: PMfp;
   b: Byte;
 begin
   f := @m^.mfp;
@@ -124,6 +151,60 @@ begin
   if Assigned(m^.serial_tx) then m^.serial_tx(m, b);
   if m^.serial_loopback <> 0 then serial_rx_push(m, b);
   mfp_set_pending(m, MFP_SRC_USART_TX_EMPTY, 1);
+end;
+
+{ one USART bit time elapsed (called on timer D expiries, divided by
+  the UCR /16 bit) }
+procedure usart_bit_clock(m: PMachine);
+var
+  f: PMfp;
+  divv: Integer;
+  b: Byte;
+begin
+  f := @m^.mfp;
+  if (f^.reg[MFP_UCR] and $80) <> 0 then divv := 16 else divv := 1;
+  Inc(f^.usart_div);
+  if f^.usart_div < divv then Exit;
+  f^.usart_div := 0;
+  if (f^.tx_pending <> 0) and (f^.tx_bitmode <> 0) then
+  begin
+    Inc(f^.tx_bits);
+    if f^.tx_bits >= f^.tx_bits_needed then serial_tx_deliver(m);
+  end;
+  if f^.rx_pend <> 0 then
+  begin
+    Inc(f^.rx_bits);
+    if f^.rx_bits >= f^.rx_bits_needed then
+    begin
+      b := f^.rx_pend_data;
+      f^.rx_pend := 0;
+      usart_rx_land_byte(m, b);
+    end;
+  end;
+end;
+
+procedure serial_rx_push(m: PMachine; b: Byte);
+var
+  f: PMfp;
+begin
+  f := @m^.mfp;
+  if (f^.rsr and MFP_RSR_ENABLE) = 0 then Exit;  { receiver disabled: drop }
+  if f^.rx_pend <> 0 then
+  begin
+    { previous byte still on the wire: overrun, latest wins }
+    f^.rsr := Byte(f^.rsr or MFP_RSR_OVERRUN);
+    mfp_set_pending(m, MFP_SRC_USART_RX_ERR, 1);
+  end;
+  if usart_timer_d_running(f) then
+  begin
+    { baud-accurate: the byte lands after one char time on the bit clock }
+    f^.rx_pend := 1;
+    f^.rx_pend_data := b;
+    f^.rx_bits := 0;
+    f^.rx_bits_needed := usart_bits_per_char(f);
+    Exit;
+  end;
+  usart_rx_land_byte(m, b);  { legacy: lands immediately }
 end;
 
 { host -> ST: feed one newly appended rx-file byte per poll tick (the
@@ -198,6 +279,7 @@ begin
         begin
           f^.rsr := 0;      { disable clears all flags }
           f^.rx_full := 0;
+          f^.rx_pend := 0;
         end;
         Exit;
       end;
@@ -217,7 +299,18 @@ begin
         f^.tx_pending := 1;
         f^.tx_data := v;
         f^.tsr := f^.tsr and (not Byte(MFP_TSR_EMPTY));
-        f^.tx_timer := SERIAL_CHAR_CPU_CYCLES * mfp_cycles_per_cpu(m);
+        if usart_timer_d_running(f) then
+        begin
+          { baud-accurate: clock the char out on the timer D bit clock }
+          f^.tx_bitmode := 1;
+          f^.tx_bits := 0;
+          f^.tx_bits_needed := usart_bits_per_char(f);
+        end
+        else
+        begin
+          f^.tx_bitmode := 0;  { legacy fixed char time }
+          f^.tx_timer := SERIAL_CHAR_CPU_CYCLES * mfp_cycles_per_cpu(m);
+        end;
         Exit;
       end;
     { in-service / pending clear: written 0 bits clear, 1 bits are ignored }
@@ -273,8 +366,8 @@ var
   tcr: Byte;
 begin
   f := @m^.mfp;
-  { USART: complete an in-flight transmission }
-  if f^.tx_pending <> 0 then
+  { USART legacy mode: fixed char time when timer D is not running }
+  if (f^.tx_pending <> 0) and (f^.tx_bitmode = 0) then
   begin
     f^.tx_timer := f^.tx_timer - mfp_cycles;
     if f^.tx_timer <= 0.0 then serial_tx_deliver(m);
@@ -314,6 +407,7 @@ begin
         begin
           if f^.tdr[t] <> 0 then f^.tcount[t] := f^.tdr[t] else f^.tcount[t] := 256;
           mfp_set_pending(m, timer_source[t], 1);
+          if t = 3 then usart_bit_clock(m);  { timer D = USART baud generator }
         end;
       end;
     end;

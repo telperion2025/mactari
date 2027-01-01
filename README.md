@@ -116,11 +116,12 @@ the host. `./build/st-emu --bin prog.bin --serial-tx out.bin
 `out.bin` (ST→host) and appends commands to `in.bin` (host→ST, delivered
 one byte per ~2 ms poll — the receiver buffer is one byte deep, matching
 the real 68901). In the debugger, `serial` shows USART status and
-`serial send 41 42 0D` injects host→ST bytes. The stub transfers whole
-bytes on a fixed ~1 ms character time (spec §12 "minimal viable"); baud
-rate follows Timer D / the UCR clock-divide bit on real hardware but is
-not modelled yet. USART state is part of save states (format v2, v1
-files still load).
+`serial send 41 42 0D` injects host→ST bytes. **Baud-accurate**: when
+the guest programs timer D (like TOS Rsconf does), chars are clocked out
+and in bit by bit from timer D expiries at the programmed rate (UCR /16
+bit included); with timer D stopped a fixed ~1 ms legacy char time is
+used. USART state is part of save states (format v3, v1/v2 files still
+load).
 
 **Frontend scope**: the host is headless (PPM/audio file output). The
 windowed + fullscreen frontend with host audio from spec §13 is deferred
