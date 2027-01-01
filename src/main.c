@@ -11,7 +11,7 @@
 
 static void usage(const char *p) {
     fprintf(stderr,
-        "usage: %s [--config FILE] [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]\n"
+        "usage: %s [--config FILE] [--pal|--ntsc] [--mono] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]\n"
         "          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]\n"
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
         "          [--save-state FILE] [--load-state FILE] [--debug]\n"
@@ -47,6 +47,7 @@ int main(int argc, char **argv) {
     }
 
     m = machine_create(cfg.pal, cfg.ram_kb * 1024);
+    m->machine_mono = cfg.mono; /* applied at reset; a loaded state carries its own video mode */
     m->frame_done = on_frame;
 
     if (cfg.load_state[0]) {

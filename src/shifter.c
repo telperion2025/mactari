@@ -9,10 +9,19 @@
 
 #define CYCLES_PER_LINE 512
 
-static int lines_for(const Machine *m) { return m->machine_pal ? 313 : 263; }
+static int lines_for(const Machine *m) {
+    if (m->shifter.mono) return MONO_LINES;
+    return m->machine_pal ? 313 : 263;
+}
+
+static int cycles_per_line(const Machine *m) {
+    return m->shifter.mono ? MONO_CYCLES_PER_LINE : CYCLES_PER_LINE;
+}
 
 int shifter_lines(const Machine *m) { return lines_for(m); }
-uint32_t shifter_frame_cycles(const Machine *m) { return (uint32_t)lines_for(m) * CYCLES_PER_LINE; }
+uint32_t shifter_frame_cycles(const Machine *m) {
+    return (uint32_t)lines_for(m) * (uint32_t)cycles_per_line(m);
+}
 
 void shifter_reset(Machine *m) {
     Shifter *s = &m->shifter;
@@ -22,7 +31,7 @@ void shifter_reset(Machine *m) {
     s->line = 0;
     s->cycle_in_line = 0;
     s->frame = 0;
-    s->mono = !m->machine_pal ? 0 : 0; /* mono high-res selected by config, default color */
+    s->mono = m->machine_mono; /* mono monitor attached -> 71 Hz high-res mode */
     for (int i = 0; i < 16; i++) s->palette[i] = 0;
 }
 
@@ -42,7 +51,7 @@ uint16_t shifter_read(Machine *m, uint32_t a) {
 void shifter_write(Machine *m, uint32_t a, uint16_t v) {
     Shifter *s = &m->shifter;
     if (a >= 0xFF8240 && a < 0xFF8260) { s->palette[(a - 0xFF8240) / 2] = v & 0xFFF; return; }
-    if (a == 0xFF8260) { s->resolution = v & 1; return; }
+    if (a == 0xFF8260) { s->resolution = v & (s->mono ? 3 : 1); return; }
     if (a == 0xFF8262) { s->sync = v & 0xFF; return; }
     if (a == 0xFF8201) { s->base = (s->base & 0x00FFFF) | ((uint32_t)(v & 0xFF) << 16); return; }
     if (a == 0xFF8203) { s->base = (s->base & 0xFF00FF) | ((uint32_t)(v & 0xFF) << 8); return; }
@@ -59,6 +68,26 @@ static void rgb12(uint16_t c, uint8_t *out) {
 void shifter_render_line(Machine *m) {
     Shifter *s = &m->shifter;
     int line = s->line;
+    if (s->mono) {
+        /* high-res mono 640x400: visible lines 34..433 map to fb rows
+         * 0..399, 80 bytes per line, 1 bit per pixel (bit set = black
+         * ink on white paper).  Border lines are outside the fb. */
+        int row, x;
+        if (line < MONO_VIS_TOP || line >= MONO_VIS_TOP + MONO_VIS_LINES) return;
+        row = line - MONO_VIS_TOP;
+        {
+            uint32_t addr = s->base + (uint32_t)row * 80;
+            for (x = 0; x < 640; x++) {
+                int word = x / 16;
+                int bit = 15 - (x % 16);
+                uint16_t w = bus_read16(m, addr + word * 2);
+                int on = (w >> bit) & 1;
+                uint8_t c[4] = { on ? 0 : 255, on ? 0 : 255, on ? 0 : 255, 255 };
+                memcpy(&s->fb[(row * FB_WIDTH + x) * 4], c, 4);
+            }
+        }
+        return;
+    }
     /* visible window (approximate stock ST): PAL lines 63..262 low res */
     int vis_top = m->machine_pal ? 63 : 47;
     int vis_lines = 200;
@@ -151,7 +180,7 @@ void shifter_tick(Machine *m) { shifter_advance(m, 1); }
 void shifter_advance(Machine *m, uint64_t cycles) {
     Shifter *s = &m->shifter;
     while (cycles > 0) {
-        int to_line_end = CYCLES_PER_LINE - s->cycle_in_line;
+        int to_line_end = cycles_per_line(m) - s->cycle_in_line;
         if ((uint64_t)to_line_end > cycles) {
             s->cycle_in_line += (int)cycles;
             cycles = 0;

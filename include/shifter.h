@@ -32,4 +32,14 @@ int  shifter_lines(const struct Machine *m);
 uint32_t shifter_frame_cycles(const struct Machine *m);
 void shifter_render_line(struct Machine *m);
 
+/* mono high-res video mode (mono monitor attached): 224 CPU cycles per
+ * line, 501 lines per frame (~71.5 Hz at the PAL clock; nominal 71.2),
+ * visible lines 34..433 = 400 rows of 640x1bpp (GLUE documentation:
+ * DE lines 34-433).  Color modes stay 512 cycles/line, 313 (PAL) /
+ * 263 (NTSC) lines. */
+#define MONO_CYCLES_PER_LINE 224
+#define MONO_LINES           501
+#define MONO_VIS_TOP         34
+#define MONO_VIS_LINES       400
+
 #endif

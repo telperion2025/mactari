@@ -52,6 +52,10 @@ struct Machine {
     uint32_t rom_base;        /* 0xFC0000 (192K) or 0xE00000 (256K) */
     int      rom_loaded;
     int      machine_pal;     /* 1 = PAL 50Hz, 0 = NTSC 60Hz */
+    int      machine_mono;    /* 1 = mono monitor attached (71 Hz high-res
+                                 video mode; host config, applied at reset —
+                                 runtime state lives in shifter.mono/GPIP7
+                                 which ARE serialized) */
     int      low_rom_overlay; /* 1 until first write to 0x000000-0x000007 */
     uint8_t  st_mmu_config;   /* ST MMU memory config register at 0xFF8001 */
 

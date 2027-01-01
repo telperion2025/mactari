@@ -13,6 +13,7 @@ void mfp_reset(Machine *m) {
     f->reg[MFP_VR] = 0x40;
     f->irq_line = 0;
     f->gpireg = 0xFF; /* inputs idle high (active low lines) */
+    if (m->machine_mono) f->gpireg &= 0x7F; /* GPIP7: mono monitor detected (active low) */
     f->tsr = MFP_TSR_EMPTY; /* transmitter buffer empty (tx disabled) */
     m68k_set_ipl(&m->cpu, 0);
 }
