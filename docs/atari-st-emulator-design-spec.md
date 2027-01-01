@@ -142,11 +142,11 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 - IRQ from FDC/HDC goes to MFP GPIP5 (MFP source I7, vector `$11C`) — see §8.2. DRQ drives DMA byte transfers, one memory access per 8 CPU cycles (a 512-byte sector ≈ 4096 cycles plus command overhead).
 
 ### 7.3 Disk image formats
-- `.ST` (raw sector image, 9 sectors/track, 80 tracks, 1–2 sides)
-- `.MSA` (Magic Shadow Archiver, with track compression)
-- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games)
-- Write support for `.ST`/`.MSA`; `.STX` read-only initially.
-- Geometry autodetect from image size; support 2 drives (A:, B:) and toggle.
+- `.ST` (raw sector image, 9 sectors/track, 80 tracks, 1–2 sides) — **done**, read/write
+- `.MSA` (Magic Shadow Archiver, with track compression) — **done, read-only**: magic-detected on open, RLE-decoded to a temp raw image in absolute .ST layout, geometry from the header, writes return the WD1772 write-protect error (DEVLOG §16)
+- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games) — open (see §17)
+- Write support for `.ST`; `.MSA` read-only (re-encoding RLE on write is out of scope); `.STX` read-only initially.
+- Geometry autodetect from image size (`.ST`) or header (`.MSA`); support 2 drives (A:, B:) and toggle.
 
 ---
 
@@ -264,7 +264,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 1. **M1 – Core boot:** 68000 + RAM/ROM + minimal MMIO; TOS boots to "insert disk"/desktop with stubbed video (text log of writes).
 2. **M2 – Video:** Shifter low/mid/high res rendering; desktop visible; VBL timing correct.
 3. **M3 – Input + sound:** IKBD keyboard/mouse; YM2149 audio; joystick.
-4. **M4 – Storage:** WD1772 + DMA with `.ST`/`.MSA`; TOS reads/writes floppy; ACSI hard disk image boots.
+4. **M4 – Storage:** WD1772 + DMA with `.ST`/`.MSA`; TOS reads/writes floppy; ACSI hard disk image boots. *(Done: `.ST` read/write, `.MSA` read-only with RLE decode — PR #9; ACSI stub.)*
 5. **M5 – Interrupts/timers polished:** MFP timers exact; 200 Hz; RS-232 stub; Blitter.
 6. **M6 – Compatibility:** run target game/demo suite; fix timing; save states; debugger.
 7. **M7 – Release polish:** config UI, fullscreen, warp mode, docs. *(Delivered headless: config file + CLI, realtime/warp pacing, runtime disk UI, scaled PPM output, docs — DEVLOG §15. The windowed/fullscreen GUI frontend is deferred pending a display toolkit decision.)*
