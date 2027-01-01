@@ -14,6 +14,15 @@ const
   ST_TRACKS = 80;
   ST_SECTOR = 512;
 
+  { WD1772 timing model (mirrors include/fdc.h): bytes shift at 32 us
+    each (250 kbit/s), one revolution is 200 ms (300 RPM), step rates
+    are 6/12/2/3 ms by command bits 0-1, head settle is 15 ms (v flag,
+    bit 2) and the E flag (bit 4) adds a 15 ms pre-delay. }
+  FDC_BYTE_US = 32.0;
+  FDC_REV_MS = 200.0;
+  FDC_SETTLE_MS = 15.0;
+  FDC_ID_LEAD_BYTES = 40;
+
 procedure fdc_reset(m: PMachine);
 procedure fdc_write(m: PMachine; a: LongWord; v: Word);
 function  fdc_read(m: PMachine; a: LongWord): Word;
@@ -348,6 +357,67 @@ begin
   Result := False;
 end;
 
+{ ---- precise timing helpers (mirror src/fdc.c) ---- }
+function fdc_cpu_hz(m: PMachine): Double;
+begin
+  if m^.machine_pal <> 0 then Result := CPU_HZ_PAL
+  else Result := CPU_HZ_NTSC;
+end;
+
+{ one byte on the wire at 250 kbit/s (32 us), rounded to whole cycles }
+function fdc_byte_cycles(m: PMachine): QWord;
+begin
+  Result := QWord(Trunc(FDC_BYTE_US * 1.0e-6 * fdc_cpu_hz(m) + 0.5));
+end;
+
+function fdc_ms_cycles(m: PMachine; ms: Double): QWord;
+begin
+  Result := QWord(Trunc(ms * 1.0e-3 * fdc_cpu_hz(m) + 0.5));
+end;
+
+{ one disk revolution at 300 RPM (index pulse period) }
+function fdc_rev_cycles(m: PMachine): QWord;
+begin
+  Result := fdc_ms_cycles(m, FDC_REV_MS);
+end;
+
+{ WD1772 type-I stepping rate from command bits 0-1 (TOS seekrate
+  encoding: 0=6ms, 1=12ms, 2=2ms, 3=3ms per track) }
+function fdc_step_cycles(m: PMachine; cmd: Byte): QWord;
+const
+  rate_ms: array[0..3] of Double = (6.0, 12.0, 2.0, 3.0);
+begin
+  Result := fdc_ms_cycles(m, rate_ms[cmd and 3]);
+end;
+
+{ rotational latency until the requested sector rotates under the head:
+  sectors lie sequentially from the index pulse; the phase free-runs
+  from reset.  Plus the ID-field/data-mark lead before the first DRQ,
+  and the E-flag (bit 4) pre-execution delay on type II/III commands. }
+function fdc_rot_latency(m: PMachine): QWord;
+var
+  f: PFdc;
+  rev, bc, pos, spt, target, lat: QWord;
+  sector: Integer;
+begin
+  f := @m^.fdc;
+  rev := fdc_rev_cycles(m);
+  bc := fdc_byte_cycles(m);
+  pos := m^.cycles mod rev;
+  if f^.geom_spt[f^.cur_drive] <> 0 then
+    spt := QWord(f^.geom_spt[f^.cur_drive])
+  else
+    spt := ST_SPT;
+  sector := f^.sector;
+  if sector < 1 then sector := 1;
+  if QWord(sector) > spt then sector := Integer(spt);
+  target := QWord(sector - 1) * (rev div spt);
+  lat := (target + rev - pos) mod rev;
+  Inc(lat, FDC_ID_LEAD_BYTES * bc);
+  if (f^.cmd and $10) <> 0 then Inc(lat, fdc_ms_cycles(m, FDC_SETTLE_MS));
+  Result := lat;
+end;
+
 { WD1772 type-I status: bit2 = TRACK0 (head over track 0), bit4 = seek
   error.  Maintain TRACK0 from the head position after each type-I command. }
 procedure fdc_type1_done(m: PMachine);
@@ -392,7 +462,8 @@ begin
   f^.sector_bytes_left := ST_SECTOR;
   f^.dma_active := 1;
   f^.drq := 1;
-  f^.byte_cycle := m^.cycles + 16;
+  { first byte after the rotational latency (media present) }
+  f^.byte_cycle := m^.cycles + fdc_rot_latency(m);
   f^.dma_dir := 0;
 end;
 
@@ -411,13 +482,34 @@ begin
   f^.sector_bytes_left := ST_SECTOR;
   f^.dma_active := 1;
   f^.drq := 1;
-  f^.byte_cycle := m^.cycles + 16;
+  if f^.present[f^.cur_drive] <> 0 then
+    f^.byte_cycle := m^.cycles + fdc_rot_latency(m)
+  else
+    f^.byte_cycle := m^.cycles + fdc_byte_cycles(m);
   f^.dma_dir := 1;
+end;
+
+{ type-I completion deferred by the step rate (+ verify settle): the
+  track register updates immediately (as before), the busy clear and
+  IRQ wait for the head to arrive.  Modeled only with media present;
+  empty drives keep the legacy instant completion. }
+procedure fdc_schedule_type1(m: PMachine; tracks: QWord);
+var
+  f: PFdc;
+  delay: QWord;
+begin
+  f := @m^.fdc;
+  delay := tracks * fdc_step_cycles(m, f^.cmd);
+  if (f^.cmd and $04) <> 0 then
+    Inc(delay, fdc_ms_cycles(m, FDC_SETTLE_MS)); { v flag }
+  f^.cmd_done_cycle := m^.cycles + delay;
+  f^.pending_cmd := 2; { type-I completion pending }
 end;
 
 procedure fdc_command(m: PMachine; cmd: Byte);
 var
   f: PFdc;
+  tracks: QWord;
 begin
   f := @m^.fdc;
   f^.cmd := cmd;
@@ -427,15 +519,34 @@ begin
     $00: begin { restore }
       if fdc_drive_connected(f) then { no drive: never completes }
       begin
-        f^.track := 0; f^.data := 0;
-        fdc_type1_done(m);
+        if f^.present[f^.cur_drive] <> 0 then
+        begin
+          tracks := QWord(f^.track);
+          f^.track := 0; f^.data := 0;
+          fdc_schedule_type1(m, tracks);
+        end
+        else
+        begin
+          f^.track := 0; f^.data := 0;
+          fdc_type1_done(m);
+        end;
       end;
     end;
     $10: begin { seek }
       if fdc_drive_connected(f) then
       begin
-        f^.track := f^.data;
-        fdc_type1_done(m);
+        if f^.present[f^.cur_drive] <> 0 then
+        begin
+          if f^.data > f^.track then tracks := QWord(f^.data - f^.track)
+          else tracks := QWord(f^.track - f^.data);
+          f^.track := f^.data;
+          fdc_schedule_type1(m, tracks);
+        end
+        else
+        begin
+          f^.track := f^.data;
+          fdc_type1_done(m);
+        end;
       end;
     end;
     $20, $30, $40, $50, $60, $70: begin { step variants }
@@ -454,7 +565,8 @@ begin
         begin
           if f^.track > 0 then Dec(f^.track);
         end;
-        fdc_type1_done(m);
+        if f^.present[f^.cur_drive] <> 0 then fdc_schedule_type1(m, 1)
+        else fdc_type1_done(m);
       end;
     end;
     $80, $90: begin { read sector }
@@ -468,6 +580,7 @@ begin
     $D0: begin { force interrupt }
       f^.status := f^.status and (not $01);
       f^.dma_active := 0;
+      f^.pending_cmd := 0; { aborts a pending type-I completion too }
       if (cmd and $08) <> 0 then fdc_irq(m, 1) else fdc_irq(m, 0);
     end;
     $C0, $E0, $F0: fdc_complete_cmd(m);
@@ -605,7 +718,16 @@ var
   f: PFdc;
 begin
   f := @m^.fdc;
-  if f^.dma_active = 0 then Exit;
+  { the C version also logs an index pulse once per revolution
+    (DBG_EV_FDC_INDEX); Pascal has no debug event log, so only the
+    functional timing (rotational latency) is mirrored here. }
+  { deferred type-I completion (seek/step/restore with media) }
+  if (f^.pending_cmd = 2) and (m^.cycles >= f^.cmd_done_cycle) then
+  begin
+    f^.pending_cmd := 0;
+    fdc_type1_done(m);
+  end;
+  if f^.dma_active = 0 then Exit; { fast path: nothing happening }
   while cpu_cycles > 0 do
   begin
     Dec(cpu_cycles);
@@ -623,7 +745,7 @@ begin
   f := @m^.fdc;
   if (f^.dma_active <> 0) and (m^.cycles >= f^.byte_cycle) then
   begin
-    f^.byte_cycle := m^.cycles + 8;
+    f^.byte_cycle := m^.cycles + fdc_byte_cycles(m); { 32 us per byte }
     if f^.dma_dir = 0 then
     begin
       b := 0;

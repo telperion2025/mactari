@@ -4,9 +4,9 @@
   seconds on PAL and NTSC; VBL rate (PAL 50.05 Hz, NTSC 59.81 Hz at the
   NTSC CPU clock 8.05397625 MHz; the spec's 59.92 Hz uses 262.5
   interlaced lines, a < 0.2% documented deviation); floppy full-track
-  read (9 sectors) within the documented cycle budget (model:
-  16 cycles latency + 8 cycles/byte, budget 40000 cycles; real
-  hardware 300 RPM = 200 ms/rev, precise FDC timing is post-M6).
+  read (9 sectors): precise FDC timing (DEVLOG section 20) — 32 us/byte
+  transfer floor plus rotational latency, so a sequential full-track
+  read takes ~1 revolution (200 ms at 300 RPM) like real hardware).
 
   Ported from tests/test_timing.c.  Run from the pascal/ directory. }
 program test_timing;
@@ -160,7 +160,8 @@ begin
   bus_write32(m, 0, $8000);
   bus_write32(m, 4, $1000);
   { NOP sled 0x1000..0x1FFFF: 4-cycle instructions so the FDC's
-    8 cycles/byte model is met exactly (max 1 byte per instruction) }
+    32 us/byte model (~257 cycles) is met exactly (max 1 byte per
+    instruction) }
   a := $1000;
   while a < $20000 do
   begin
@@ -182,16 +183,20 @@ begin
   begin
     fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, Word(s));  { sector }
     fdc_write(m, $FF8606, $80); fdc_write(m, $FF8604, $80);       { READ SECTOR }
-    guard := m^.cycles + 200000;
+    guard := m^.cycles + 3000000; { up to 1 rev latency + transfer }
     while ((fd^.status and $01) <> 0) and (m^.cycles < guard) do
       machine_run(m, 128);
     Check((fd^.status and $01) = 0, 'sector completed');
   end;
   total := m^.cycles - t0;
+  { precise timing (DEVLOG section 20): 9 sectors x 512 bytes at
+    32 us/byte (257 cycles) = 1,184,256 cycles of transfer alone, plus
+    rotational latency — a sequential full-track read takes ~1
+    revolution (1,604,210 cycles at 300 RPM), like real hardware }
   WriteLn('floppy full track (9 sectors): ', total,
-    ' cycles (budget 40000, model floor 36936)');
-  Check(total >= 36000, 'not faster than the 8 cycles/byte model');
-  Check(total <= 40000, 'within documented budget');
+    ' cycles (32us/byte floor 1184256, ~1 rev = 1604210)');
+  Check(total >= QWord(1184256), 'not faster than the 32 us/byte model');
+  Check(total <= QWord(20000000), 'upper bound: worst case ~9 revolutions');
 
   { all 4608 bytes landed contiguously at $40000 }
   Check(bus_read8(m, $40000) = $A5, 'byte0');
