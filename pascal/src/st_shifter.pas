@@ -39,7 +39,7 @@ begin
   else Result := 263;
 end;
 
-function cycles_per_line(m: PMachine): Integer;
+function line_cycles(m: PMachine): Integer;
 begin
   if m^.shifter.mono <> 0 then Result := MONO_CYCLES_PER_LINE
   else Result := CYCLES_PER_LINE;
@@ -52,7 +52,7 @@ end;
 
 function shifter_frame_cycles(m: PMachine): LongWord;
 begin
-  Result := LongWord(lines_for(m)) * LongWord(cycles_per_line(m));
+  Result := LongWord(lines_for(m)) * LongWord(line_cycles(m));
 end;
 
 procedure shifter_reset(m: PMachine);
@@ -257,7 +257,7 @@ begin
   s := @m^.shifter;
   while cycles > 0 do
   begin
-    to_line_end := cycles_per_line(m) - s^.cycle_in_line;
+    to_line_end := line_cycles(m) - s^.cycle_in_line;
     if QWord(to_line_end) > cycles then
     begin
       Inc(s^.cycle_in_line, Integer(cycles));
