@@ -1,5 +1,6 @@
 /* main.c — headless host: load flat binary, run frames, dump PPM framebuffer */
 #include "machine.h"
+#include "state.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -9,6 +10,7 @@ static void usage(const char *p) {
         "usage: %s [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]\n"
         "          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]\n"
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
+        "          [--save-state FILE] [--load-state FILE] [--debug]\n"
         "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n", p);
 }
 
@@ -25,6 +27,8 @@ int main(int argc, char **argv) {
     uint32_t ram = 1024 * 1024;
     const char *rom = NULL, *bin = NULL, *ppm = NULL, *audio = NULL;
     const char *fl0 = NULL, *fl1 = NULL, *hd = NULL;
+    const char *save_state = NULL, *load_state = NULL;
+    int debug = 0;
     uint32_t load_addr = 0;
     long frames = 5, cycles = 0, bench = 0;
 
@@ -42,6 +46,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--cycles") && i + 1 < argc) cycles = atol(argv[++i]);
         else if (!strcmp(argv[i], "--ppm") && i + 1 < argc) ppm = argv[++i];
         else if (!strcmp(argv[i], "--audio") && i + 1 < argc) audio = argv[++i];
+        else if (!strcmp(argv[i], "--save-state") && i + 1 < argc) save_state = argv[++i];
+        else if (!strcmp(argv[i], "--load-state") && i + 1 < argc) load_state = argv[++i];
+        else if (!strcmp(argv[i], "--debug")) debug = 1;
         else if (!strcmp(argv[i], "--trace")) { }
         else if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atol(argv[++i]);
         else { usage(argv[0]); return 1; }
@@ -50,6 +57,14 @@ int main(int argc, char **argv) {
     Machine *m = machine_create(pal, ram);
     m->frame_done = on_frame;
 
+    if (load_state) {
+        /* resume from a snapshot: the state carries ROM, RAM and all
+           device state, so no rom/bin/floppy options are applied */
+        if (machine_load_state(m, load_state) != 0) {
+            fprintf(stderr, "cannot load state %s\n", load_state);
+            return 1;
+        }
+    } else {
     if (rom) {
         FILE *f = fopen(rom, "rb");
         if (!f) { perror("rom"); return 1; }
@@ -79,6 +94,7 @@ int main(int argc, char **argv) {
     if (hd) fdc_open_hd(m, hd);
 
     machine_reset(m);
+    }
 
     if (audio) {
         g_audio = fopen(audio, "wb");
@@ -105,7 +121,9 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    if (cycles > 0) machine_run(m, (uint64_t)cycles);
+    if (debug) {
+        dbg_repl(m);
+    } else if (cycles > 0) machine_run(m, (uint64_t)cycles);
     else for (long i = 0; i < frames; i++) machine_run_frame(m);
 
     fprintf(stderr, "ran %llu cycles, %d frames, pc=%06X\n",
@@ -119,6 +137,15 @@ int main(int argc, char **argv) {
                 fwrite(&m->shifter.fb[i * 4], 1, 3, f);
             fclose(f);
         }
+    }
+    if (save_state) {
+        if (machine_save_state(m, save_state) != 0) {
+            fprintf(stderr, "cannot save state %s\n", save_state);
+            machine_destroy(m);
+            return 1;
+        }
+        fprintf(stderr, "state saved to %s (hash %016llX)\n", save_state,
+                (unsigned long long)machine_state_hash(m));
     }
     if (g_audio) fclose(g_audio);
     machine_destroy(m);

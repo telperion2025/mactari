@@ -288,3 +288,81 @@ Verification: selftest re-assembles with pop mask $0107 / push mask $E080
 and passes 37/37 (errors=0); all asm68k unit tests, both emulator
 integration tests, the ld68k link test, and all five root C suites pass;
 EmuTOS desktop still renders (ROM md5 unchanged, CPU untouched).
+
+## 14. M6 — Compatibility: save states, debugger, demo suite, timing (C + Pascal)
+
+Four pillars, each mirrored in `pascal/` and covered by CI:
+
+**Save states** (`src/state.c`, `pascal/src/st_state.pas`): versioned
+little-endian format (magic "STST", v1) covering RAM/ROM, CPU, shifter +
+framebuffer, MFP (incl. fractional accumulator and per-timer prescale
+counters), PSG, FDC, IKBD, blitter. Loads are transactional (parse into a
+temp machine, validate, commit). `st-emu --save-state/--load-state`;
+debugger `state save/load` commands. Determinism bug found and fixed:
+`mfp_advance` kept mutable state in file-scope globals (`mfp_psc[4]`,
+`mfp_acc`) instead of the `Mfp` struct, so a restored machine did not
+resume identically. Verified by full-state lockstep (3M steps, no
+divergence) and by CLI: resume-from-snapshot + 10 frames is byte-identical
+to a direct 110-frame run.
+
+**Debugger** (`src/debug.c`, `src/disasm.c`): cycle-stamped event ring
+buffer, address/symbol breakpoints, exception break, scriptable stdin REPL
+(`s/c/b/bc/r/m/d/v/l/sym/state/q`), `st-emu --debug`. The disassembler
+mirrors the emulator's decoder mask-for-mask; round-trip validation
+against asm68k listings (194 instructions) exposed a real decode bug:
+**CHK.W was decoded with the 68020+ CHK.L mask** (`$4100` base instead of
+`$4180`), so every real CHK.W executed as NEGX.L. Fixed in CPU +
+disassembler + asm68k (chk.l now rejected on a 68000 target), with
+regression tests. asm68k gained `-s/--sym FILE` (sorted "ADDR NAME"
+lines, C/Pascal byte-identical; CI toolchain-parity compares them).
+
+**Compat suite** (`tests/test_compat.c` + golden file
+`tests/golden/compat.txt`): three hand-assembled demos — VBL bouncing ball
+(`bounce.s`, per-frame framebuffer hashes f1..f10), PSG audio (`sound.s`,
+FNV-1a of the emulated audio stream), IKBD keyboard echo (`keys.s`,
+scripted scancodes polled via status RDRF) — plus the EmuTOS desktop
+framebuffer hash at f1500. `make demos` regenerates `tests/demos/*.bin`
+from source; CI re-assembles with both assemblers and compares against
+the checked-in binaries. Two fixes fell out: IKBD `$FFFC00` reads now
+return the 6850 **status** register (was ctrl; real hardware returns
+status on reads — required for hardware-correct RDRF polling), and the
+disassembler's MOVEM register-list display no longer merges D7 with A0.
+
+**Timing suite** (`tests/test_timing.c`): hz_200 measured at 200 Hz
+(Timer C /64 x 192, counted over 10 emulated seconds, PAL + NTSC); VBL
+rate PAL 50.051 Hz (313x512 cycles at 8.02105 MHz) and NTSC 59.811 Hz;
+floppy full-track read (9 sectors) completes in ~38k cycles against the
+documented budget of 40k (model: 16 cycles latency + 8 cycles/byte; real
+hardware is one 300 RPM revolution = 200 ms — precise FDC timing stays
+post-M6 per spec). **NTSC CPU clock fixed**: real NTSC STs use a
+32.215905 MHz master (color-burst crystal), so the CPU runs at
+8.05397625 MHz (~0.4% faster than PAL); the MFP ratio is now per-machine
+(the PAL branch keeps the exact literal `2.4576 / 8.02105` — golden
+hashes depend on that double; the scaled form differs by 1 ulp). The
+spec's 59.92 Hz NTSC target uses 262.5 interlaced lines on real
+hardware; this emulator's progressive 263-line model measures 59.81 Hz
+(< 0.2% deviation, documented).
+
+**C-vs-Pascal lockstep finds a real mirror bug.** The new compat suite
+compares absolute golden values across implementations, which had never
+been done (previous Pascal tests were self-consistency only). It showed
+the Pascal emulator's EmuTOS desktop diverging from C between frames
+870-880 while everything through f870 was cycle- and pixel-identical.
+Method: save a C machine state mid-boot, load it into the Pascal
+emulator (the state format is cross-compatible — all fields verified
+identical after load), then trace both at instruction granularity
+(`machine_run(m,4)` = exactly one instruction) until the first
+different step. Root cause: `pascal/src/st_m68k.pas` decoded the
+brief-format indexed EA displacement with `SmallInt(Byte(ext and $FF))`,
+which widens **unsigned** — displacement $BE (-66) became +190, so every
+`(d8,An,Xn)` / `(d8,PC,Xn)` access with displacement >= $80 hit an
+address 256 bytes off. EmuTOS's VDI stub selector `move.b $BE(a6,d0.w),d0`
+read a different byte, choosing a different logic-op stub. Fixed with
+`SmallInt(ShortInt(Byte(...)))` (the idiom already used for branch
+displacements), regression test 13 mirrored in both `test_m68k` suites.
+After the fix the Pascal emulator produces the **byte-identical EmuTOS
+desktop** (fb=05EA04EB7665DA02 at f1500, same as C) and identical
+timing-suite numbers.
+
+Verification: 9 C suites + 4 asm68k suites pass locally; CI green
+(c-tests, pascal-tests, toolchain-parity) on PR #6.

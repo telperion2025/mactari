@@ -9,7 +9,13 @@ uses
   st_types, st_sys;
 
 const
-  MFP_CYCLES_PER_CPU = 2.4576 / 8.02105;
+  CPU_HZ_PAL  = 8021050.0;
+  CPU_HZ_NTSC = 8053976.25;  { 32.215905 MHz NTSC master / 4 }
+
+{ Per-machine MFP-clock ratio.  The PAL branch must stay bit-identical
+  to the literal 2.4576 / 8.02105 (golden state hashes depend on that
+  exact double). }
+function mfp_cycles_per_cpu(m: PMachine): Double;
 
 procedure mfp_reset(m: PMachine);
 procedure mfp_write(m: PMachine; a: LongWord; v: Byte);
@@ -20,10 +26,6 @@ procedure mfp_set_gpip(m: PMachine; bit, level: Integer);
 function  mfp_iack(m: PMachine): Integer;
 
 implementation
-
-var
-  mfp_acc: Double;
-  mfp_psc: array[0..3] of Integer;
 
 const
   prescale_tab: array[0..7] of Integer = (0, 4, 10, 16, 50, 64, 100, 200);
@@ -146,9 +148,17 @@ begin
     mfp_set_pending(m, source, 0);
 end;
 
+function mfp_cycles_per_cpu(m: PMachine): Double;
+begin
+  if m^.machine_pal <> 0 then
+    mfp_cycles_per_cpu := 2.4576 / 8.02105
+  else
+    mfp_cycles_per_cpu := 2.4576 / 8.05397625;
+end;
+
 procedure mfp_tick(m: PMachine);
 begin
-  mfp_advance(m, MFP_CYCLES_PER_CPU);
+  mfp_advance(m, mfp_cycles_per_cpu(m));
 end;
 
 procedure mfp_advance(m: PMachine; mfp_cycles: Double);
@@ -158,10 +168,10 @@ var
   tcr: Byte;
 begin
   f := @m^.mfp;
-  mfp_acc := mfp_acc + mfp_cycles;
-  while mfp_acc >= 1.0 do
+  f^.mfp_acc := f^.mfp_acc + mfp_cycles;
+  while f^.mfp_acc >= 1.0 do
   begin
-    mfp_acc := mfp_acc - 1.0;
+    f^.mfp_acc := f^.mfp_acc - 1.0;
     for t := 0 to 3 do
     begin
       if t = 0 then tcr := f^.reg[MFP_TACR]
@@ -173,10 +183,10 @@ begin
       if (ps = 0) or (event_mode <> 0) then
         Continue;
       divv := prescale_tab[ps];
-      Inc(mfp_psc[t]);
-      if mfp_psc[t] >= divv then
+      Inc(f^.psc[t]);
+      if f^.psc[t] >= divv then
       begin
-        mfp_psc[t] := 0;
+        f^.psc[t] := 0;
         if f^.tcount[t] > 0 then
           Dec(f^.tcount[t]);
         if f^.tcount[t] = 0 then

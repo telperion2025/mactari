@@ -5,7 +5,7 @@ program st_emu;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, st_types, st_sys, st_machine, st_fdc;
+  SysUtils, st_types, st_sys, st_machine, st_fdc, st_state;
 
 const
   CLOCK_MONOTONIC = 1;
@@ -26,6 +26,7 @@ begin
     'usage: ' + p + ' [--pal|--ntsc] [--ram KB] [--rom FILE] [--bin FILE --load ADDR]' + LineEnding +
     '          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]' + LineEnding +
     '          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]' + LineEnding +
+    '          [--save-state FILE] [--load-state FILE]' + LineEnding +
     '          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz');
 end;
 
@@ -61,6 +62,7 @@ var
   ram: LongWord;
   rom, bin, ppm, audio: string;
   fl0, fl1, hd: string;
+  save_state, load_state: string;
   load_addr: LongWord;
   frames, cycles, bench: Int64;
   i: Integer;
@@ -76,6 +78,7 @@ begin
   ram := 1024 * 1024;
   rom := ''; bin := ''; ppm := ''; audio := '';
   fl0 := ''; fl1 := ''; hd := '';
+  save_state := ''; load_state := '';
   load_addr := 0;
   frames := 5; cycles := 0; bench := 0;
 
@@ -96,6 +99,8 @@ begin
     else if (arg = '--cycles') and (i + 1 <= ParamCount) then begin Inc(i); cycles := StrToInt64Def(ParamStr(i), 0); end
     else if (arg = '--ppm') and (i + 1 <= ParamCount) then begin Inc(i); ppm := ParamStr(i); end
     else if (arg = '--audio') and (i + 1 <= ParamCount) then begin Inc(i); audio := ParamStr(i); end
+    else if (arg = '--save-state') and (i + 1 <= ParamCount) then begin Inc(i); save_state := ParamStr(i); end
+    else if (arg = '--load-state') and (i + 1 <= ParamCount) then begin Inc(i); load_state := ParamStr(i); end
     else if arg = '--trace' then
     else if (arg = '--bench') and (i + 1 <= ParamCount) then begin Inc(i); bench := StrToInt64Def(ParamStr(i), 0); end
     else begin usage(ParamStr(0)); Halt(1); end;
@@ -105,6 +110,18 @@ begin
   m := machine_create(pal, ram);
   m^.frame_done := @on_frame;
 
+  if load_state <> '' then
+  begin
+    { resume from a snapshot: the state carries ROM, RAM and all device
+      state, so no rom/bin/floppy options are applied }
+    if machine_load_state(m, load_state) <> 0 then
+    begin
+      WriteLn(StdErr, 'st-emu: cannot load state ', load_state);
+      Halt(1);
+    end;
+  end
+  else
+  begin
   if rom <> '' then
   begin
     Assign(f, rom);
@@ -147,6 +164,7 @@ begin
   if hd <> '' then fdc_open_hd(m, hd);
 
   machine_reset(m);
+  end;
 
   g_audio_open := False;
   if audio <> '' then
@@ -204,6 +222,17 @@ begin
         BlockWrite(f, m^.shifter.fb[i * 4], 3);
       Close(f);
     end;
+  end;
+  if save_state <> '' then
+  begin
+    if machine_save_state(m, save_state) <> 0 then
+    begin
+      WriteLn(StdErr, 'st-emu: cannot save state ', save_state);
+      machine_destroy(m);
+      Halt(1);
+    end;
+    WriteLn(StdErr, 'state saved to ' + save_state + ' (hash ' +
+      IntToHex(machine_state_hash(m), 16) + ')');
   end;
   if g_audio_open then
     Close(g_audio);

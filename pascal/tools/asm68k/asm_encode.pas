@@ -1268,14 +1268,15 @@ begin
   if size < 0 then Exit(-1);
   if size = 0 then size := 2;
   if size = 1 then begin asm_error(a, 'chk requires .w or .l'); Exit(-1); end;
+  { CHK.L (base $4100) is 68020+ only — rejected: 68000 target, and
+    $41C0-base encodings would collide with LEA }
+  if size = 4 then begin asm_error(a, 'chk.l not available on 68000'); Exit(-1); end;
   if nops <> 2 then begin asm_error(a, 'chk expects <ea>,Dn'); Exit(-1); end;
   if parse_ea(a, ops[0], src) <> 0 then Exit(-1);
   if parse_ea(a, ops[1], dn) <> 0 then Exit(-1);
   if (not ea_is_data(@src)) or (src.is_imm <> 0) then begin asm_error(a, 'chk: bad source addressing mode'); Exit(-1); end;
   if dn.mode <> 0 then begin asm_error(a, 'chk: destination must be a data register'); Exit(-1); end;
-  if (size = 4) and (not ((src.mode = 0) or ((src.mode = 7) and (src.reg = 0)))) then
-    asm_error(a, 'chk.l: source must be Dn or abs.w');
-  out16(a, Word($4180 or (dn.reg shl 9) or (Ord(size = 4) shl 6) or (src.mode shl 3) or src.reg));
+  out16(a, Word($4180 or (dn.reg shl 9) or (src.mode shl 3) or src.reg));
   ea_emit(a, @src, size);
   Result := 0;
 end;

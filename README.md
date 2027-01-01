@@ -25,14 +25,27 @@ Implemented and unit-tested:
   against `.ST` images (A:/B:), ACSI hard-disk stub
 - **IKBD** — 6850 ACIA at `0xFFFC00`, key/mouse/joystick injection, GPIP4 IRQ
 - **Blitter** — functional copy with done interrupt on GPIP3
+- **Save states** — versioned format, transactional load, `--save-state`/
+  `--load-state`; deterministic resume (verified byte-identical re-runs)
+- **Debugger** — `--debug` REPL: breakpoints (address/symbol/exception),
+  disassembler, memory/register/peripheral viewers, cycle-stamped event
+  log, in-REPL state save/load; asm68k `-s/--sym` symbol files
 - **Headless host** — loads flat binaries or TOS ROM images, runs N frames or
   N cycles, dumps framebuffer to PPM and audio to raw s16le
+
+Verified against real software: EmuTOS 1.3 boots to a fully rendered AES
+desktop (C and Pascal produce byte-identical framebuffers), plus a demo
+suite (VBL bouncing ball, PSG audio, IKBD keyboard echo) checked against
+golden hashes in `tests/golden/compat.txt`, and timing verification
+(hz_200 = 200 Hz, VBL 50.05 Hz PAL / 59.81 Hz NTSC, floppy full-track
+read within its documented cycle budget) in `tests/test_timing.c`.
 
 ## Build & test
 
 ```sh
 make          # builds build/st-emu (auto-detects arm64 Apple Silicon)
-make test     # builds and runs all unit/integration tests
+make test     # builds and runs all 9 unit/integration suites
+make demos    # regenerates tests/demos/*.bin from tools/asm68k/examples
 ```
 
 ### Apple Silicon optimization

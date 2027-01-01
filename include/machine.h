@@ -78,10 +78,47 @@ struct Machine {
     uint32_t bus_error_addr;
     int      bus_error_write;
     int      bus_error_size;
+
+    /* ---- debugger support (host state; NOT part of save states) ---- */
+#define DBG_MAX_BP   16
+#define DBG_LOG_N    256
+#define DBG_STOP_BP        1   /* address breakpoint hit */
+#define DBG_STOP_EXCEPTION 2   /* exception breakpoint hit */
+    uint32_t dbg_bp[DBG_MAX_BP];
+    int      dbg_bp_count;
+    int      dbg_break_exception;
+    int      dbg_stop;         /* 0 = running, else DBG_STOP_* reason */
+    /* cycle-stamped event log (ring buffer) */
+    uint64_t dbg_log_cycle[DBG_LOG_N];
+    uint16_t dbg_log_type[DBG_LOG_N];
+    int32_t  dbg_log_data[DBG_LOG_N];
+    int      dbg_log_head;     /* next write position */
+    int      dbg_log_count;    /* valid entries (<= DBG_LOG_N) */
+    int      dbg_log_enabled;
 };
+
+/* ---- debugger API (src/debug.c) ---- */
+/* event types for the cycle-stamped log */
+enum {
+    DBG_EV_VBL = 1, DBG_EV_HBL, DBG_EV_MFP_TIMER, DBG_EV_FDC_CMD,
+    DBG_EV_EXCEPTION, DBG_EV_BUS_ERROR, DBG_EV_BREAKPOINT, DBG_EV_IKBD_IRQ
+};
+void dbg_log(Machine *m, int type, int32_t data);
+int  dbg_add_breakpoint(Machine *m, uint32_t addr); /* 0 ok, -1 full/dup */
+void dbg_clear_breakpoints(Machine *m);
+int  dbg_is_breakpoint(const Machine *m, uint32_t addr);
+/* symbol table (host-side): "ADDR NAME" lines, e.g. from asm68k --sym */
+int  dbg_sym_load(Machine *m, const char *path);
+/* nearest symbol at or below addr; returns name or NULL, sets *offset */
+const char *dbg_sym_nearest(Machine *m, uint32_t addr, uint32_t *offset);
+/* scriptable headless debugger REPL on stdin (src/debug.c) */
+void dbg_repl(Machine *m);
+/* execute exactly one instruction + peripheral advance */
+void machine_step(Machine *m);
 
 Machine *machine_create(int pal, uint32_t ram_size);
 void     machine_destroy(Machine *m);
+void     machine_relink_hooks(Machine *m); /* re-link cpu.m/iack after state load */
 void     machine_reset(Machine *m);
 /* run until at least `cycles` CPU cycles have elapsed */
 void     machine_run(Machine *m, uint64_t cycles);

@@ -134,6 +134,8 @@ type
     gpip_state: Integer;
     next_timer_evt: QWord;
     irq_line: Integer;
+    mfp_acc: Double;              { fractional MFP-clock accumulator }
+    psc: array[0..3] of Integer;  { per-timer prescale counters }
   end;
 
   Psg = record

@@ -2,8 +2,7 @@
 #include "machine.h"
 #include <string.h>
 
-/* MFP clock 2.4576 MHz vs CPU 8.02105 MHz (PAL) */
-#define MFP_CYCLES_PER_CPU (2.4576 / 8.02105)
+/* MFP clock 2.4576 MHz (own crystal); per-machine CPU ratio is in mfp.h */
 
 /* vector = base + source (I0..I15 map directly) */
 
@@ -28,6 +27,7 @@ static void mfp_update_irq(Machine *m) {
 
 static void mfp_set_pending(Machine *m, int source, int on) {
     Mfp *f = &m->mfp;
+    if (on) dbg_log(m, DBG_EV_MFP_TIMER, source);
     /* IPRA covers sources 15..8, IPRB sources 7..0; bit position = source & 7 */
     if (source >= 8) {
         int bit = source - 8;
@@ -95,16 +95,14 @@ static const int prescale_tab[8] = { 0, 4, 10, 16, 50, 64, 100, 200 };
 static const int timer_source[4] = { 13, 8, 5, 4 };
 
 void mfp_tick(Machine *m) {
-    mfp_advance(m, MFP_CYCLES_PER_CPU);
+    mfp_advance(m, MFP_CYCLES_PER_CPU(m));
 }
 
-/* fractional accumulator lives here */
-static double mfp_acc;
 void mfp_advance(Machine *m, double mfp_cycles) {
     Mfp *f = &m->mfp;
-    mfp_acc += mfp_cycles;
-    while (mfp_acc >= 1.0) {
-        mfp_acc -= 1.0;
+    f->mfp_acc += mfp_cycles;
+    while (f->mfp_acc >= 1.0) {
+        f->mfp_acc -= 1.0;
         for (int t = 0; t < 4; t++) {
             /* TCDCR packs timers C (high nibble) and D (low nibble) */
             uint8_t tcr;
@@ -116,11 +114,8 @@ void mfp_advance(Machine *m, double mfp_cycles) {
             int event_mode = (tcr >> 3) & 1;
             if (ps == 0 || event_mode) continue; /* stopped or event-count */
             int div = prescale_tab[ps];
-            /* prescale counter stored in high byte of tdr? use separate array via reg hack: */
-            /* we keep prescale counters in tcount high bits is messy; use static array */
-            extern int mfp_psc[4];
-            if (++mfp_psc[t] >= div) {
-                mfp_psc[t] = 0;
+            if (++f->psc[t] >= div) {
+                f->psc[t] = 0;
                 if (f->tcount[t] > 0) f->tcount[t]--;
                 if (f->tcount[t] == 0) {
                     f->tcount[t] = f->tdr[t] ? f->tdr[t] : 256;
@@ -130,8 +125,6 @@ void mfp_advance(Machine *m, double mfp_cycles) {
         }
     }
 }
-int mfp_psc[4];
-
 /* called by CPU iack at level 6 */
 int mfp_iack(Machine *m) {
     Mfp *f = &m->mfp;

@@ -45,7 +45,19 @@ build/test_%: tests/test_%.c $(filter-out build/main.o,$(OBJ)) | build
 test: $(TESTBIN)
 	@for t in $(TESTBIN); do echo "== $$t"; ./$$t || exit 1; done
 
+# Demo binaries for tests/test_compat.c, assembled from tools/asm68k/examples.
+# -O relaxes branches to .s where they fit; the checked-in tests/demos/*.bin
+# are built with it, and CI re-assembles to verify they stay in sync.
+DEMOS := bounce sound keys
+
+demos: $(addprefix tests/demos/,$(addsuffix .bin,$(DEMOS)))
+
+tests/demos/%.bin: tools/asm68k/examples/%.s
+	@mkdir -p tests/demos
+	$(MAKE) -C tools/asm68k build/asm68k
+	tools/asm68k/build/asm68k -O -o $@ $<
+
 clean:
 	rm -rf build
 
-.PHONY: all test clean
+.PHONY: all test demos clean
