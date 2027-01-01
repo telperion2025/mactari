@@ -535,3 +535,40 @@ Verification: all 11 C suites pass, clean rebuild zero warnings,
 `emutos.img` md5 unchanged, EmuTOS boot goldens unchanged (test_compat
 14/14 — the TSR read-back now returns buffer-empty where the old stub
 returned the written value; nothing at boot branches on it).
+
+## 19. High-res mono 71 Hz video mode (--mono, C + Pascal)
+
+Spec §17 open item "high-res mono mode requires separate 71 Hz output
+path" is closed. With a mono monitor attached (`--mono` / config key
+`mono`), the machine boots in the ST high-res monochrome mode:
+
+- **Detect**: MFP GPIP7 (mono monitor detect, active low) is asserted at
+  reset, so TOS/EmuTOS selects high-res itself — verified live: EmuTOS
+  boots, reads GPIP7, writes resolution 2 to `$FF8260` and sets video
+  base `$0F8000` on its own.
+- **Timing** (GLUE documentation via the emu198x crate + atari-forum
+  hardware measurements): 224 CPU cycles per line x 501 lines per frame
+  = 112,224 cycles → 71.46 Hz at the PAL clock (71.75 NTSC; nominal
+  71.2 — same class of documented deviation as the 263-line NTSC
+  model). Visible window: DE lines 34..433 = 400 rows. Color modes are
+  untouched (512 cycles/line, 313/263 lines) — all goldens unchanged.
+- **Rendering**: 640x400 1bpp, 80 bytes/line, bit set = black ink on
+  white paper (per the ST programming guides), visible lines 34..433
+  map to framebuffer rows 0..399; border lines are outside the fb.
+  The resolution register accepts the high-res value (2) only on mono
+  machines (masked to 1 bit on color machines, as before).
+- **State**: no format change — `shifter.mono` and GPIP were already
+  serialized, so a saved mono state loaded into a color-configured
+  machine keeps its 71 Hz mode (tested). `machine_mono` is host config
+  applied at reset only.
+
+**Tests**: new `tests/test_mono.c` (12 suites total) — color defaults
+unchanged, mono timing (501 lines, 112,224 cycles, ~71 frames per
+emulated second via VBL + frame callback), GPIP7 detect, resolution
+register masking both ways, 1bpp render pixel checks incl. last row and
+border lines, full-frame runs, and state round-trip carrying the mode.
+Live proof: `./build/st-emu --rom build/emutos.img --mono --frames 1500
+--ppm out.ppm` boots the EmuTOS mono desktop (grey dither desktop, white
+menu bar, drive icons) at a 71.47 Hz pacing target. Pascal mirror in
+`st_shifter.pas`/`st_mfp.pas`/`st_types.pas`/`st_emu.pas` +
+`pascal/tests/test_mono.pas` (added to EMU_TESTS).

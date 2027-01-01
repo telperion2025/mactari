@@ -275,7 +275,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 
 - The MFP vector table in §8.2 is pinned to the canonical assignments and cross-checked against Hatari/TOS, but should still be re-validated on real hardware or against a reference emulator during M5 — highest residual risk for boot correctness.
 - Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6.
-- High-res mono mode requires separate 71 Hz output path or host-side mode switch.
+- High-res mono mode requires separate 71 Hz output path or host-side mode switch. *(Done — DEVLOG §19: `--mono` selects the 71 Hz high-res mode: GPIP7 mono detect, 224 cycles/line x 501 lines, 640x400 1bpp rendering; EmuTOS boots its mono desktop.)*
 - RTC (RP5C01) presence varies by board revision; make optional.
 
 ---
