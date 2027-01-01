@@ -44,7 +44,7 @@ read within its documented cycle budget) in `tests/test_timing.c`.
 
 ```sh
 make          # builds build/st-emu (auto-detects arm64 Apple Silicon)
-make test     # builds and runs all 9 unit/integration suites
+make test     # builds and runs all 10 unit/integration suites
 make demos    # regenerates tests/demos/*.bin from tools/asm68k/examples
 ```
 
@@ -68,11 +68,39 @@ Benchmark (`./build/st-emu --bench 500000000`, DBRA stress loop on an M4):
 ```sh
 ./build/st-emu --pal --ram 1024 --rom tos.img --floppy0 disk.st --frames 100 --ppm frame.ppm
 ./build/st-emu --bin myprog.bin --load 0 --frames 3 --ppm frame.ppm   # flat binary at 0
+./build/st-emu --config machine.cfg                                     # config file
+./build/st-emu --rom tos.img --frames 300 --realtime                   # paced to 50 Hz
+./build/st-emu --rom tos.img --frames 100 --ppm big.ppm --scale 2       # 2x upscaled dump
 ```
 
 Options: `--pal/--ntsc`, `--ram KB`, `--rom FILE`, `--bin FILE --load ADDR`,
 `--floppy0/--floppy1 FILE`, `--hd FILE`, `--frames N`, `--cycles N`,
-`--ppm FILE`, `--audio FILE`.
+`--ppm FILE`, `--audio FILE`, `--save-state FILE`, `--load-state FILE`,
+`--debug`, `--bench CYCLES`, plus M7 additions: `--config FILE`,
+`--realtime` / `--warp`, `--scale N` (1..8).
+
+**Configuration file** (`--config FILE`): `key=value` lines, `#` comments,
+blank lines ignored. Keys match the long options without `--`: `pal`,
+`ram` (KB), `rom`, `bin`, `load`, `floppy0`, `floppy1`, `hd`, `frames`,
+`cycles`, `ppm`, `audio`, `save_state`, `load_state`, `debug`,
+`realtime`, `scale`, `bench`. Booleans accept `1/0/true/false/yes/no/on/off`.
+Precedence: defaults < config file < command line (CLI always wins,
+regardless of where `--config` appears).
+
+**Frame pacing**: `--warp` (default) runs flat out; `--realtime` locks
+presentation to the emulated video rate (50.05 Hz PAL / 59.81 Hz NTSC)
+with a dynamic cycle budget — if the host falls more than one frame
+behind, the deadline resyncs instead of spiralling. Every run reports
+`pace: <mode>, <wall> s wall, <fps> fps (target <hz> Hz)`.
+
+**Runtime disk UI** (debugger REPL, `--debug`): `disk` shows floppy A/B
+and ACSI hd status, `disk a FILE` / `disk b FILE` insert an image at
+runtime, `eject a` / `eject b` eject (aborts any in-progress DMA on that
+drive). TOS re-reads on its next access.
+
+**Frontend scope**: the host is headless (PPM/audio file output). The
+windowed + fullscreen frontend with host audio from spec §13 is deferred
+— it needs a display toolkit decision (see `docs/DEVLOG.md` §15).
 
 ## Layout
 
@@ -83,6 +111,7 @@ src/machine.c                   scheduler + run loop
 src/shifter.c    src/mfp.c       video, MFP
 src/psg.c        src/fdc.c       sound, floppy/ACSI
 src/ikbd.c       src/blitter.c   input, blitter
+src/host.c                      config file/CLI, pacing, scaled PPM
 src/main.c                      headless host
 tests/                          unit + integration tests
 tools/asm68k                    68000 cross-assembler (flat binary or .o68)
