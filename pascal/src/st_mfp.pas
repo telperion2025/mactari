@@ -21,10 +21,6 @@ function  mfp_iack(m: PMachine): Integer;
 
 implementation
 
-var
-  mfp_acc: Double;
-  mfp_psc: array[0..3] of Integer;
-
 const
   prescale_tab: array[0..7] of Integer = (0, 4, 10, 16, 50, 64, 100, 200);
   timer_source: array[0..3] of Integer = (13, 8, 5, 4);
@@ -158,10 +154,10 @@ var
   tcr: Byte;
 begin
   f := @m^.mfp;
-  mfp_acc := mfp_acc + mfp_cycles;
-  while mfp_acc >= 1.0 do
+  f^.mfp_acc := f^.mfp_acc + mfp_cycles;
+  while f^.mfp_acc >= 1.0 do
   begin
-    mfp_acc := mfp_acc - 1.0;
+    f^.mfp_acc := f^.mfp_acc - 1.0;
     for t := 0 to 3 do
     begin
       if t = 0 then tcr := f^.reg[MFP_TACR]
@@ -173,10 +169,10 @@ begin
       if (ps = 0) or (event_mode <> 0) then
         Continue;
       divv := prescale_tab[ps];
-      Inc(mfp_psc[t]);
-      if mfp_psc[t] >= divv then
+      Inc(f^.psc[t]);
+      if f^.psc[t] >= divv then
       begin
-        mfp_psc[t] := 0;
+        f^.psc[t] := 0;
         if f^.tcount[t] > 0 then
           Dec(f^.tcount[t]);
         if f^.tcount[t] = 0 then

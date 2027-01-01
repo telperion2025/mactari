@@ -11,6 +11,7 @@ uses
 
 function  machine_create(pal: Integer; ram_size: LongWord): PMachine;
 procedure machine_destroy(m: PMachine);
+procedure machine_relink_hooks(m: PMachine);
 procedure machine_reset(m: PMachine);
 procedure machine_run(m: PMachine; cycles: QWord);
 function  machine_run_frame(m: PMachine): Boolean;
@@ -53,6 +54,13 @@ begin
   fdc_close(m);
   FreeMem(m^.ram);
   Dispose(m);
+end;
+
+{ re-link CPU back-pointers after a state load (not serialized) }
+procedure machine_relink_hooks(m: PMachine);
+begin
+  m^.cpu.m := m;
+  m^.cpu.iack := @machine_iack;
 end;
 
 procedure machine_reset(m: PMachine);
