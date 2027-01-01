@@ -255,6 +255,15 @@ static size_t state_serialize(Machine *m, uint8_t *buf, size_t cap) {
         memcpy(&bits, &f->tx_timer, 8); /* IEEE-754 double, bit-exact */
         w_u64(&w, bits);
     }
+    /* usart baud-accurate clocking (v3 tail) */
+    w_u32(&w, (uint32_t)f->tx_bitmode);
+    w_u32(&w, (uint32_t)f->tx_bits);
+    w_u32(&w, (uint32_t)f->tx_bits_needed);
+    w_u32(&w, (uint32_t)f->usart_div);
+    w_u32(&w, (uint32_t)f->rx_pend);
+    w_u32(&w, (uint32_t)f->rx_bits);
+    w_u32(&w, (uint32_t)f->rx_bits_needed);
+    w_u32(&w, f->rx_pend_data);
     return w.len;
 }
 
@@ -277,7 +286,7 @@ static int state_parse(Machine *m, const uint8_t *buf, size_t len) {
     r_bytes(&r, magic, 4);
     if (r.err || memcmp(magic, "STST", 4)) return -1;
     version = r_u32(&r);
-    if (version != 1 && version != STATE_VERSION) return -1;
+    if (version != 1 && version != 2 && version != STATE_VERSION) return -1;
 
     m->cycles = r_u64(&r);
     uint32_t ram_size = r_u32(&r);
@@ -493,6 +502,26 @@ static int state_parse(Machine *m, const uint8_t *buf, size_t len) {
         f->tx_pending = 0;
         f->tx_data = 0;
         f->tx_timer = 0.0;
+    }
+    /* usart baud-accurate clocking (v3 tail; older files get defaults) */
+    if (version >= 3) {
+        f->tx_bitmode = (int)r_u32(&r);
+        f->tx_bits = (int)r_u32(&r);
+        f->tx_bits_needed = (int)r_u32(&r);
+        f->usart_div = (int)r_u32(&r);
+        f->rx_pend = (int)r_u32(&r);
+        f->rx_bits = (int)r_u32(&r);
+        f->rx_bits_needed = (int)r_u32(&r);
+        f->rx_pend_data = (uint8_t)r_u32(&r);
+    } else {
+        f->tx_bitmode = 0;
+        f->tx_bits = 0;
+        f->tx_bits_needed = 0;
+        f->usart_div = 0;
+        f->rx_pend = 0;
+        f->rx_bits = 0;
+        f->rx_bits_needed = 0;
+        f->rx_pend_data = 0;
     }
 
     if (r.err || r.pos != r.len) return -1;

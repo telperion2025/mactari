@@ -42,18 +42,57 @@ static void mfp_set_pending(Machine *m, int source, int on) {
 }
 
 /* ---------- USART (RS-232) ----------
- * Stub semantics (spec 12 "minimal viable": passthrough to host):
- * - UCR (reg[MFP_UCR]) stores the line format; the stub transfers whole
- *   bytes, so format bits don't affect the data path.
+ * Semantics (MC68901 datasheet + Atari ST Internals; enable-bit layout
+ * confirmed against an EmuTOS boot trace — Rsconf writes UCR=$88,
+ * RSR=$01, TSR=$01):
+ * - UCR (reg[MFP_UCR]) stores the line format: bit7 = clock /16,
+ *   bits 6-5 = data bits (00=8..11=5), bits 4-3 = start/stop
+ *   (01=1 stop, 10=1.5, 11=2), bit2 = parity enable, bit1 = parity type.
  * - RSR/TSR bit 0 are the receiver/transmitter enable bits (writable).
  *   Clearing the receiver enable clears all RSR flags (ST Internals).
  * - TSR bit7 (buffer empty) tracks tx_pending; RSR bit7 (buffer full)
  *   tracks rx_full.  Status bits are hardware-controlled.
- * - A tx byte is delivered to the host (or looped back) after a fixed
- *   character time; writing UDR while a byte is in flight flushes the
- *   previous byte immediately (lossless stub simplification).
+ * - Baud-accurate clocking: when timer D runs in delay mode (the ST
+ *   baud generator — TOS Rsconf programs it), each timer D expiry
+ *   advances the USART bit clock (16 expiries per bit when UCR bit7
+ *   sets /16); a char completes after start+data+parity+stop bit times
+ *   derived from the UCR format.  TX delivers and RX lands on the bit
+ *   clock.  When timer D is stopped, a fixed legacy char time
+ *   (SERIAL_CHAR_CPU_CYCLES) is used so unprogrammed guests still work.
+ * - Writing UDR while a byte is in flight flushes the previous byte
+ *   immediately (lossless simplification).  The receiver buffer is one
+ *   byte deep like the real chip: a byte pushed while another is on
+ *   the wire or unread sets the overrun flag + I11, latest wins.
  * - Interrupts: I12 on rx buffer full, I11 on rx overrun, I10 on tx
  *   buffer empty.  I9 (tx error) is not modelled. */
+
+/* timer D (baud generator) running in delay mode?  TCDCR low nibble. */
+static int usart_timer_d_running(Mfp *f) {
+    uint8_t tcr = f->reg[MFP_TCDCR] & 0xF;
+    return (tcr & 7) != 0 && !(tcr & 8);
+}
+
+/* bits per char from the UCR format: start + data + parity + stop */
+static int usart_bits_per_char(Mfp *f) {
+    uint8_t ucr = f->reg[MFP_UCR];
+    int data = 8 - ((ucr >> 5) & 3);          /* bits 6-5: 00=8 .. 11=5 */
+    int stop = (ucr >> 3) & 3;                /* bits 4-3 */
+    int stops = (stop == 0) ? 1 : (stop == 2 ? 2 : stop); /* 1.5 -> 2 */
+    int parity = (ucr & 0x04) ? 1 : 0;       /* bit2 = parity enable */
+    return 1 + data + parity + stops;
+}
+
+static void usart_rx_land_byte(Machine *m, uint8_t byte) {
+    Mfp *f = &m->mfp;
+    if (f->rx_full) {
+        f->rsr |= MFP_RSR_OVERRUN;
+        mfp_set_pending(m, MFP_SRC_USART_RX_ERR, 1);
+    }
+    f->rx_data = byte;
+    f->rx_full = 1;
+    f->rsr |= MFP_RSR_FULL;
+    mfp_set_pending(m, MFP_SRC_USART_RX_FULL, 1);
+}
 
 static void serial_tx_deliver(Machine *m) {
     Mfp *f = &m->mfp;
@@ -65,17 +104,43 @@ static void serial_tx_deliver(Machine *m) {
     mfp_set_pending(m, MFP_SRC_USART_TX_EMPTY, 1);
 }
 
+/* one USART bit time elapsed (called on timer D expiries, divided by
+ * the UCR /16 bit) */
+static void usart_bit_clock(Machine *m) {
+    Mfp *f = &m->mfp;
+    int div = (f->reg[MFP_UCR] & 0x80) ? 16 : 1;
+    if (++f->usart_div < div) return;
+    f->usart_div = 0;
+    if (f->tx_pending && f->tx_bitmode) {
+        if (++f->tx_bits >= f->tx_bits_needed) serial_tx_deliver(m);
+    }
+    if (f->rx_pend) {
+        if (++f->rx_bits >= f->rx_bits_needed) {
+            uint8_t byte = f->rx_pend_data;
+            f->rx_pend = 0;
+            usart_rx_land_byte(m, byte);
+        }
+    }
+}
+
 void serial_rx_push(Machine *m, uint8_t byte) {
     Mfp *f = &m->mfp;
     if (!(f->rsr & MFP_RSR_ENABLE)) return; /* receiver disabled: drop */
-    if (f->rx_full) {
+    if (f->rx_pend) {
+        /* previous byte still on the wire: overrun, latest wins */
         f->rsr |= MFP_RSR_OVERRUN;
         mfp_set_pending(m, MFP_SRC_USART_RX_ERR, 1);
     }
-    f->rx_data = byte;
-    f->rx_full = 1;
-    f->rsr |= MFP_RSR_FULL;
-    mfp_set_pending(m, MFP_SRC_USART_RX_FULL, 1);
+    if (usart_timer_d_running(f)) {
+        /* baud-accurate: the byte lands after one char time on the
+         * timer D bit clock */
+        f->rx_pend = 1;
+        f->rx_pend_data = byte;
+        f->rx_bits = 0;
+        f->rx_bits_needed = usart_bits_per_char(f);
+        return;
+    }
+    usart_rx_land_byte(m, byte); /* legacy: lands immediately */
 }
 
 /* host -> ST: feed newly appended rx-file bytes to the receiver, one
@@ -137,7 +202,7 @@ void mfp_write(Machine *m, uint32_t a, uint8_t v) {
         case MFP_TDDR: f->tdr[3] = (f->tdr[3] & 0xFF00) | v; f->tcount[3] = f->tdr[3]; return;
         case MFP_RSR:
             if (v & MFP_RSR_ENABLE) f->rsr |= MFP_RSR_ENABLE;
-            else { f->rsr = 0; f->rx_full = 0; } /* disable clears all flags */
+            else { f->rsr = 0; f->rx_full = 0; f->rx_pend = 0; } /* disable clears all flags */
             return;
         case MFP_TSR:
             if (!(v & MFP_TSR_ENABLE)) f->tx_pending = 0; /* disable aborts tx */
@@ -149,7 +214,15 @@ void mfp_write(Machine *m, uint32_t a, uint8_t v) {
             f->tx_pending = 1;
             f->tx_data = v;
             f->tsr &= ~MFP_TSR_EMPTY;
-            f->tx_timer = SERIAL_CHAR_CPU_CYCLES * MFP_CYCLES_PER_CPU(m);
+            if (usart_timer_d_running(f)) {
+                /* baud-accurate: clock the char out on the timer D bit clock */
+                f->tx_bitmode = 1;
+                f->tx_bits = 0;
+                f->tx_bits_needed = usart_bits_per_char(f);
+            } else {
+                f->tx_bitmode = 0; /* legacy fixed char time */
+                f->tx_timer = SERIAL_CHAR_CPU_CYCLES * MFP_CYCLES_PER_CPU(m);
+            }
             return;
         /* in-service / pending clear: written 0 bits clear, 1 bits are ignored */
         case MFP_ISRA: f->reg[MFP_ISRA] &= v; return;
@@ -185,8 +258,8 @@ void mfp_tick(Machine *m) {
 
 void mfp_advance(Machine *m, double mfp_cycles) {
     Mfp *f = &m->mfp;
-    /* USART: complete an in-flight transmission */
-    if (f->tx_pending) {
+    /* USART legacy mode: fixed char time when timer D is not running */
+    if (f->tx_pending && !f->tx_bitmode) {
         f->tx_timer -= mfp_cycles;
         if (f->tx_timer <= 0.0) serial_tx_deliver(m);
     }
@@ -218,6 +291,7 @@ void mfp_advance(Machine *m, double mfp_cycles) {
                 if (f->tcount[t] == 0) {
                     f->tcount[t] = f->tdr[t] ? f->tdr[t] : 256;
                     mfp_set_pending(m, timer_source[t], 1);
+                    if (t == 3) usart_bit_clock(m); /* timer D = USART baud generator */
                 }
             }
         }
