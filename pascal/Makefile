@@ -34,7 +34,7 @@ $(LD)/ld68k_main: $(LD)/ld68k_main.pas $(ASM)/o68.pas $(ASM)/asm_types.pas $(ASM
 # ---- tests ----
 $(SRC)/../tests/%.ppu: ;
 
-EMU_TESTS := test_m68k test_mfp test_video test_fdc test_integration test_state
+EMU_TESTS := test_m68k test_mfp test_video test_fdc test_integration test_state test_compat
 ASM_TESTS := test_expr test_asm test_encode test_object
 ASM_ITEST := test_emulator test_emulator_vbl test_emulator_selftest
 LD_ITEST  := test_link

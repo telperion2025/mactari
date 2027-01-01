@@ -81,7 +81,7 @@ void ikbd_write(Machine *m, uint32_t a, uint8_t v) {
 
 uint8_t ikbd_read(Machine *m, uint32_t a) {
     Ikbd *k = &m->ikbd;
-    if (a == 0xFFFC00) return k->ctrl;
+    if (a == 0xFFFC00) return k->status; /* 6850: reads return STATUS */
     if (a == 0xFFFC02) {
         uint8_t b = 0xFF;
         if (k->rx_n > 0) {

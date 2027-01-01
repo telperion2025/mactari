@@ -68,6 +68,13 @@ jobs:
             "$P" -o /tmp/parity/p/$ex.bin tools/asm68k/examples/$ex.s 2>/dev/null
             cmp /tmp/parity/c/$ex.bin /tmp/parity/p/$ex.bin
           done
+          # M6 demo suite: C vs Pascal parity AND checked-in binaries in sync
+          for d in bounce sound keys; do
+            "$A" -O -o /tmp/parity/c/$d.bin tools/asm68k/examples/$d.s 2>/dev/null
+            "$P" -O -o /tmp/parity/p/$d.bin tools/asm68k/examples/$d.s 2>/dev/null
+            cmp /tmp/parity/c/$d.bin /tmp/parity/p/$d.bin
+            cmp tests/demos/$d.bin /tmp/parity/c/$d.bin
+          done
           "$A" -O -s /tmp/parity/c/selftest.sym -o /tmp/parity/c/selftest.bin tools/asm68k/examples/selftest.s 2>/dev/null
           "$P" -O -s /tmp/parity/p/selftest.sym -o /tmp/parity/p/selftest.bin tools/asm68k/examples/selftest.s 2>/dev/null
           cmp /tmp/parity/c/selftest.bin /tmp/parity/p/selftest.bin

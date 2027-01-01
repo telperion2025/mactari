@@ -109,7 +109,9 @@ static void reglist_str(uint16_t mask, int predec, char *out, size_t cap) {
         if (!(mask & (1u << bit))) { r++; continue; }
         r0 = r;
         while (r + 1 < 16) {
-            int nbit = predec ? 15 - (r + 1) : (r + 1);
+            int nbit;
+            if (r == 7) break; /* never merge D7 with A0 into one range */
+            nbit = predec ? 15 - (r + 1) : (r + 1);
             if (!(mask & (1u << nbit))) break;
             r++;
         }
