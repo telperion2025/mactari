@@ -12,6 +12,7 @@ void mfp_reset(Machine *m) {
     f->reg[MFP_VR] = 0x40;
     f->irq_line = 0;
     f->gpireg = 0xFF; /* inputs idle high (active low lines) */
+    f->tsr = MFP_TSR_EMPTY; /* transmitter buffer empty (tx disabled) */
     m68k_set_ipl(&m->cpu, 0);
 }
 
@@ -39,6 +40,63 @@ static void mfp_set_pending(Machine *m, int source, int on) {
     mfp_update_irq(m);
 }
 
+/* ---------- USART (RS-232) ----------
+ * Stub semantics (spec 12 "minimal viable": passthrough to host):
+ * - UCR (reg[MFP_UCR]) stores the line format; the stub transfers whole
+ *   bytes, so format bits don't affect the data path.
+ * - RSR/TSR bit 0 are the receiver/transmitter enable bits (writable).
+ *   Clearing the receiver enable clears all RSR flags (ST Internals).
+ * - TSR bit7 (buffer empty) tracks tx_pending; RSR bit7 (buffer full)
+ *   tracks rx_full.  Status bits are hardware-controlled.
+ * - A tx byte is delivered to the host (or looped back) after a fixed
+ *   character time; writing UDR while a byte is in flight flushes the
+ *   previous byte immediately (lossless stub simplification).
+ * - Interrupts: I12 on rx buffer full, I11 on rx overrun, I10 on tx
+ *   buffer empty.  I9 (tx error) is not modelled. */
+
+static void serial_tx_deliver(Machine *m) {
+    Mfp *f = &m->mfp;
+    uint8_t byte = f->tx_data;
+    f->tx_pending = 0;
+    f->tsr |= MFP_TSR_EMPTY;
+    if (m->serial_tx) m->serial_tx(m, byte);       /* host capture / file */
+    if (m->serial_loopback) serial_rx_push(m, byte); /* and/or loop back */
+    mfp_set_pending(m, MFP_SRC_USART_TX_EMPTY, 1);
+}
+
+void serial_rx_push(Machine *m, uint8_t byte) {
+    Mfp *f = &m->mfp;
+    if (!(f->rsr & MFP_RSR_ENABLE)) return; /* receiver disabled: drop */
+    if (f->rx_full) {
+        f->rsr |= MFP_RSR_OVERRUN;
+        mfp_set_pending(m, MFP_SRC_USART_RX_ERR, 1);
+    }
+    f->rx_data = byte;
+    f->rx_full = 1;
+    f->rsr |= MFP_RSR_FULL;
+    mfp_set_pending(m, MFP_SRC_USART_RX_FULL, 1);
+}
+
+/* host -> ST: feed newly appended rx-file bytes to the receiver, one
+ * byte per poll tick (the receiver buffer is one byte deep, so a burst
+ * would overrun before the guest can read it; ~2 ms per byte gives a
+ * polling or interrupt-driven guest ample time).  Polled from
+ * mfp_advance every SERIAL_POLL_CPU_CYCLES of emulated time. */
+static void serial_poll_rx_file(Machine *m) {
+    FILE *f = m->serial_rx_file;
+    uint8_t byte;
+    long size;
+    if (!f) return;
+    clearerr(f);
+    if (fseek(f, 0, SEEK_END) != 0) return;
+    size = ftell(f);
+    if (size < 0 || (uint64_t)size <= m->serial_rx_pos) return;
+    if (fseek(f, (long)m->serial_rx_pos, SEEK_SET) != 0) return;
+    if (fread(&byte, 1, 1, f) != 1) return;
+    m->serial_rx_pos++;
+    serial_rx_push(m, byte);
+}
+
 uint8_t mfp_read(Machine *m, uint32_t a) {
     Mfp *f = &m->mfp;
     int idx = (a - MFP_BASE) & 0x3F;
@@ -49,6 +107,16 @@ uint8_t mfp_read(Machine *m, uint32_t a) {
         case MFP_TBDR: return (uint8_t)(f->tcount[1] & 0xFF);
         case MFP_TCDR: return (uint8_t)(f->tcount[2] & 0xFF);
         case MFP_TDDR: return (uint8_t)(f->tcount[3] & 0xFF);
+        case MFP_RSR: return f->rsr;
+        case MFP_TSR: return f->tsr;
+        case MFP_UDR: {
+            /* reading the data register consumes the received byte and
+               clears the receiver status flags (enable bit kept) */
+            uint8_t v = f->rx_data;
+            f->rx_full = 0;
+            f->rsr &= MFP_RSR_ENABLE;
+            return v;
+        }
         default: return f->reg[idx];
     }
 }
@@ -66,6 +134,22 @@ void mfp_write(Machine *m, uint32_t a, uint8_t v) {
         case MFP_TBDR: f->tdr[1] = (f->tdr[1] & 0xFF00) | v; f->tcount[1] = f->tdr[1]; return;
         case MFP_TCDR: f->tdr[2] = (f->tdr[2] & 0xFF00) | v; f->tcount[2] = f->tdr[2]; return;
         case MFP_TDDR: f->tdr[3] = (f->tdr[3] & 0xFF00) | v; f->tcount[3] = f->tdr[3]; return;
+        case MFP_RSR:
+            if (v & MFP_RSR_ENABLE) f->rsr |= MFP_RSR_ENABLE;
+            else { f->rsr = 0; f->rx_full = 0; } /* disable clears all flags */
+            return;
+        case MFP_TSR:
+            if (!(v & MFP_TSR_ENABLE)) f->tx_pending = 0; /* disable aborts tx */
+            f->tsr = (uint8_t)((f->tx_pending ? 0 : MFP_TSR_EMPTY) | (v & MFP_TSR_ENABLE));
+            return;
+        case MFP_UDR:
+            if (!(f->tsr & MFP_TSR_ENABLE)) return; /* transmitter disabled */
+            if (f->tx_pending) serial_tx_deliver(m); /* flush in-flight byte */
+            f->tx_pending = 1;
+            f->tx_data = v;
+            f->tsr &= ~MFP_TSR_EMPTY;
+            f->tx_timer = SERIAL_CHAR_CPU_CYCLES * MFP_CYCLES_PER_CPU(m);
+            return;
         /* in-service / pending clear: written 0 bits clear, 1 bits are ignored */
         case MFP_ISRA: f->reg[MFP_ISRA] &= v; return;
         case MFP_ISRB: f->reg[MFP_ISRB] &= v; mfp_update_irq(m); return;
@@ -100,6 +184,19 @@ void mfp_tick(Machine *m) {
 
 void mfp_advance(Machine *m, double mfp_cycles) {
     Mfp *f = &m->mfp;
+    /* USART: complete an in-flight transmission */
+    if (f->tx_pending) {
+        f->tx_timer -= mfp_cycles;
+        if (f->tx_timer <= 0.0) serial_tx_deliver(m);
+    }
+    /* USART: poll the host rx file for newly appended bytes */
+    if (m->serial_rx_file) {
+        m->serial_poll_acc += mfp_cycles;
+        if (m->serial_poll_acc >= SERIAL_POLL_CPU_CYCLES * MFP_CYCLES_PER_CPU(m)) {
+            m->serial_poll_acc = 0.0;
+            serial_poll_rx_file(m);
+        }
+    }
     f->mfp_acc += mfp_cycles;
     while (f->mfp_acc >= 1.0) {
         f->mfp_acc -= 1.0;

@@ -18,7 +18,10 @@ Implemented and unit-tested:
   and VBL (IPL 4, `$70`) autovector pulses, RGBA framebuffer
 - **MFP 68901** — timers A–D with prescalers, GPIP lines, IER/IPR/IMR/ISR,
   vector base `$40` (Timer C 200 Hz = `$114`, FDC = `$11C`, ACIA = `$118`,
-  Blitter done = `$10C`), level-6 IRQ with IACK vector
+  Blitter done = `$10C`), level-6 IRQ with IACK vector, and the **USART
+  (RS-232)**: UCR/RSR/TSR/UDR register semantics with tx/rx enable bits,
+  buffer full/empty status, overrun detection, I10/I11/I12 interrupts,
+  and a host bridge (`--serial-tx`/`--serial-rx`/`--serial-loopback`)
 - **YM2149 PSG** — 3 tone + noise + envelope, AY logarithmic DAC table,
   per-frame sample buffer with host callback
 - **WD1772 + DMA floppy** — type I/II commands, sector read/write via DMA
@@ -78,13 +81,18 @@ Options: `--pal/--ntsc`, `--ram KB`, `--rom FILE`, `--bin FILE --load ADDR`,
 `--floppy0/--floppy1 FILE`, `--hd FILE`, `--frames N`, `--cycles N`,
 `--ppm FILE`, `--audio FILE`, `--save-state FILE`, `--load-state FILE`,
 `--debug`, `--bench CYCLES`, plus M7 additions: `--config FILE`,
-`--realtime` / `--warp`, `--scale N` (1..8).
+`--realtime` / `--warp`, `--scale N` (1..8), and the RS-232 host bridge:
+`--serial-tx FILE` (ST→host bytes appended to FILE, flushed per byte),
+`--serial-rx FILE` (bytes appended to FILE by the host are fed into the
+ST receiver, one byte per ~2 ms poll), `--serial-loopback` (tx bytes also
+loop back into the receiver).
 
 **Configuration file** (`--config FILE`): `key=value` lines, `#` comments,
 blank lines ignored. Keys match the long options without `--`: `pal`,
 `ram` (KB), `rom`, `bin`, `load`, `floppy0`, `floppy1`, `hd`, `frames`,
 `cycles`, `ppm`, `audio`, `save_state`, `load_state`, `debug`,
-`realtime`, `scale`, `bench`. Booleans accept `1/0/true/false/yes/no/on/off`.
+`realtime`, `scale`, `bench`, `serial_tx`, `serial_rx`, `serial_loopback`.
+Booleans accept `1/0/true/false/yes/no/on/off`.
 Precedence: defaults < config file < command line (CLI always wins,
 regardless of where `--config` appears).
 
@@ -98,6 +106,18 @@ behind, the deadline resyncs instead of spiralling. Every run reports
 and ACSI hd status, `disk a FILE` / `disk b FILE` insert an image at
 runtime, `eject a` / `eject b` eject (aborts any in-progress DMA on that
 drive). TOS re-reads on its next access.
+
+**RS-232 host bridge**: the MFP USART is virtualized as a serial link to
+the host. `./build/st-emu --bin prog.bin --serial-tx out.bin
+--serial-rx in.bin` runs a guest serial program while the host tails
+`out.bin` (ST→host) and appends commands to `in.bin` (host→ST, delivered
+one byte per ~2 ms poll — the receiver buffer is one byte deep, matching
+the real 68901). In the debugger, `serial` shows USART status and
+`serial send 41 42 0D` injects host→ST bytes. The stub transfers whole
+bytes on a fixed ~1 ms character time (spec §12 "minimal viable"); baud
+rate follows Timer D / the UCR clock-divide bit on real hardware but is
+not modelled yet. USART state is part of save states (format v2, v1
+files still load).
 
 **Frontend scope**: the host is headless (PPM/audio file output). The
 windowed + fullscreen frontend with host audio from spec §13 is deferred

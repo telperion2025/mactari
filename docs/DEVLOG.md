@@ -469,3 +469,69 @@ file.msa` detects, decodes and lists the image.
 
 Verification: all 10 C suites pass, clean rebuild zero warnings,
 `emutos.img` md5 unchanged; CI green on PR #9.
+
+## 17. M5 gap closed — MFP USART (RS-232) virtualized as a host serial link (C + Pascal)
+
+The spec §12 USART line ("RS-232 transmit/receive … minimal viable:
+loopback/passthrough to host serial or file") was still a stub: UCR /
+RSR / TSR / UDR (`$FFFA29`–`$FFFA2F`) fell through to plain storage in
+`mfp_read`/`mfp_write`. This section implements the USART in both
+implementations and virtualizes it as a bidirectional host bridge.
+
+**Register semantics** (verified against the MC68901 datasheet, Atari ST
+Internals, tos.hyp Rsconf documentation, and — decisively — a boot trace
+of EmuTOS, which writes `UCR=$88, RSR=$01, TSR=$01` via Rsconf at boot):
+UCR holds the line format only (bit 7 = clock ÷16, bits 6–5 = data bits,
+bits 4–3 = start/stop, bit 2 = parity enable, bit 1 = parity type).
+The **enable bits live in RSR/TSR bit 0**, not UCR: RSR bit 0 =
+receiver enable (clearing it clears all RSR flags, per ST Internals),
+TSR bit 0 = transmitter enable. Status bits are hardware-controlled:
+RSR bit 7 = buffer full, bit 6 = overrun; TSR bit 7 = buffer empty
+(tracks tx-pending). Reading UDR consumes the received byte and clears
+the receiver flags. Interrupts per spec §8.2: I12 rx buffer full, I11 rx
+error (overrun), I10 tx buffer empty; I9 (tx error) is not modelled.
+
+**Stub data path** (spec §12 "minimal viable"): whole bytes on a fixed
+~1 ms character time (`SERIAL_CHAR_CPU_CYCLES = 8192`, ≈9600 baud 8N1 at
+8 MHz) — real baud follows Timer D / the UCR ÷16 bit and is not modelled
+yet. Writing UDR while a byte is in flight flushes the previous byte
+immediately (lossless simplification). The receiver buffer is one byte
+deep like the real chip: a second push before the guest reads sets the
+overrun flag + I11 and the latest byte wins.
+
+**Host bridge** (the "virtualize it" part): transmitted bytes leave via
+the `Machine.serial_tx` callback and/or loop back into the receiver
+(`serial_loopback`); host→ST bytes arrive via `serial_rx_push()` (API +
+debugger `serial send <hex>`) or by polling a host file
+(`--serial-rx FILE`, one byte per ~2 ms poll so a polling or
+interrupt-driven guest can keep up with the one-byte buffer).
+`--serial-tx FILE` appends ST→host bytes with a flush per byte so the
+host can `tail -f` the link live. Config keys `serial_tx` /
+`serial_rx` / `serial_loopback` mirror the CLI options. These are host
+state: they apply on the `--load-state` path too and survive state loads
+(the C transactional load preserves them explicitly across `*m = *tmp`).
+
+**Save states**: format bumped to **v2** — a 32-byte USART tail
+(rsr, tsr, rx_data, rx_full, tx_pending, tx_data as u32 + tx_timer as
+double bits) appended after the event queue. v2 readers accept v1 files
+(USART power-on defaults); v1 readers reject v2 files. Byte-identical
+between C and Pascal.
+
+**Tests**: new `tests/test_serial.c` (11 suites total) covers reset
+defaults, UCR readback, tx disabled/delivery/flush, I10/I11/I12
+interrupt assertion + vectors, rx receive/overrun/disable-clears,
+loopback, the rx-file bridge (incremental appends), state round-trip +
+v1 compatibility + host-field preservation, and the new guest demo
+`tools/asm68k/examples/serial.s` (8N1 init, "ST>" greeting, receive +
+echo into a buffer at `$4000`) run end-to-end through the virtualized
+link — assembled by both assemblers (CI parity loop extended) and
+checked in as `tests/demos/serial.bin`. `tests/test_host.c` gains the
+serial config-key/CLI parse cases. Live smoke: `--serial-tx` captures
+`ST>`, `--serial-rx` + `--serial-tx` round-trips `HI` through the guest
+echo, `--serial-loopback` ping-pongs (visible one-byte-buffer overrun,
+as on real hardware).
+
+Verification: all 11 C suites pass, clean rebuild zero warnings,
+`emutos.img` md5 unchanged, EmuTOS boot goldens unchanged (test_compat
+14/14 — the TSR read-back now returns buffer-empty where the old stub
+returned the written value; nothing at boot branches on it).

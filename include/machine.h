@@ -69,6 +69,12 @@ struct Machine {
     /* host hooks */
     void (*frame_done)(Machine *m);     /* called at end of video frame */
     void (*audio_samples)(Machine *m, const int16_t *buf, int n);
+    /* RS-232 host bridge (host state; NOT part of save states) */
+    void (*serial_tx)(Machine *m, uint8_t byte); /* ST -> host, per tx byte */
+    FILE *serial_rx_file;     /* host -> ST: polled for appended bytes */
+    uint64_t serial_rx_pos;   /* read offset within serial_rx_file */
+    double serial_poll_acc;   /* MFP-clock accumulator for rx file polling */
+    int serial_loopback;      /* 1 = tx bytes loop back into the receiver */
     FILE *log;
     int trace;
 

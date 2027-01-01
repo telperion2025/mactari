@@ -52,6 +52,7 @@ procedure machine_destroy(m: PMachine);
 begin
   if m = nil then Exit;
   fdc_close(m);
+  if m^.serial_rx_open <> 0 then Close(m^.serial_rx_file);
   FreeMem(m^.ram);
   Dispose(m);
 end;

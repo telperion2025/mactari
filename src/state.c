@@ -241,6 +241,19 @@ static size_t state_serialize(Machine *m, uint8_t *buf, size_t cap) {
         w_u32(&w, 0); /* fn id 0 = NULL */
         w_u32(&w, (uint32_t)m->ev[i].data);
     }
+
+    /* usart (v2 tail) */
+    w_u32(&w, f->rsr);
+    w_u32(&w, f->tsr);
+    w_u32(&w, f->rx_data);
+    w_u32(&w, (uint32_t)f->rx_full);
+    w_u32(&w, (uint32_t)f->tx_pending);
+    w_u32(&w, f->tx_data);
+    {
+        uint64_t bits;
+        memcpy(&bits, &f->tx_timer, 8); /* IEEE-754 double, bit-exact */
+        w_u64(&w, bits);
+    }
     return w.len;
 }
 
@@ -259,9 +272,11 @@ int machine_state_write(Machine *m, uint8_t *buf, size_t cap) {
 static int state_parse(Machine *m, const uint8_t *buf, size_t len) {
     SR r = { buf, len, 0, 0 };
     uint8_t magic[4];
+    uint32_t version;
     r_bytes(&r, magic, 4);
     if (r.err || memcmp(magic, "STST", 4)) return -1;
-    if (r_u32(&r) != STATE_VERSION) return -1;
+    version = r_u32(&r);
+    if (version != 1 && version != STATE_VERSION) return -1;
 
     m->cycles = r_u64(&r);
     uint32_t ram_size = r_u32(&r);
@@ -457,6 +472,28 @@ static int state_parse(Machine *m, const uint8_t *buf, size_t len) {
         m->ev_count++;
     }
 
+    /* usart (v2 tail; v1 files get power-on defaults) */
+    if (version >= 2) {
+        f->rsr = (uint8_t)r_u32(&r);
+        f->tsr = (uint8_t)r_u32(&r);
+        f->rx_data = (uint8_t)r_u32(&r);
+        f->rx_full = (int)r_u32(&r);
+        f->tx_pending = (int)r_u32(&r);
+        f->tx_data = (uint8_t)r_u32(&r);
+        {
+            uint64_t bits = r_u64(&r);
+            memcpy(&f->tx_timer, &bits, 8);
+        }
+    } else {
+        f->rsr = 0;
+        f->tsr = MFP_TSR_EMPTY;
+        f->rx_data = 0;
+        f->rx_full = 0;
+        f->tx_pending = 0;
+        f->tx_data = 0;
+        f->tx_timer = 0.0;
+    }
+
     if (r.err || r.pos != r.len) return -1;
     machine_relink_hooks(m);
     return 0;
@@ -471,6 +508,11 @@ int machine_state_read(Machine *m, const uint8_t *buf, size_t len) {
     if (rc == 0) {
         void (*frame_done)(Machine *) = m->frame_done;
         void (*audio_samples)(Machine *, const int16_t *, int) = m->audio_samples;
+        void (*serial_tx)(Machine *, uint8_t) = m->serial_tx;
+        FILE *serial_rx_file = m->serial_rx_file;
+        uint64_t serial_rx_pos = m->serial_rx_pos;
+        double serial_poll_acc = m->serial_poll_acc;
+        int serial_loopback = m->serial_loopback;
         FILE *log = m->log;
         int trace = m->trace;
         fdc_close(m);
@@ -478,6 +520,11 @@ int machine_state_read(Machine *m, const uint8_t *buf, size_t len) {
         *m = *tmp;
         m->frame_done = frame_done;
         m->audio_samples = audio_samples;
+        m->serial_tx = serial_tx;
+        m->serial_rx_file = serial_rx_file;
+        m->serial_rx_pos = serial_rx_pos;
+        m->serial_poll_acc = serial_poll_acc;
+        m->serial_loopback = serial_loopback;
         m->log = log;
         m->trace = trace;
         free(tmp);

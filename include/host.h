@@ -25,6 +25,9 @@ typedef struct HostConfig {
     char     audio[HOST_PATH_MAX];
     char     save_state[HOST_PATH_MAX];
     char     load_state[HOST_PATH_MAX];
+    char     serial_tx[HOST_PATH_MAX];  /* file: ST->host bytes are appended */
+    char     serial_rx[HOST_PATH_MAX];  /* file: appended bytes are fed to the ST */
+    int      serial_loopback;           /* 1 = ST tx bytes loop back into its rx */
     int      debug;
     int      realtime;              /* 1 = paced to video rate, 0 = warp */
     int      scale;                 /* integer PPM upscale factor (1..HOST_MAX_SCALE) */

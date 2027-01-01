@@ -14,7 +14,7 @@ uses
   st_types, st_sys, st_machine, st_fdc;
 
 const
-  STATE_VERSION = 1;
+  STATE_VERSION = 2;
 
 function machine_state_size(m: PMachine): SizeInt;
 function machine_state_write(m: PMachine; buf: PByte; cap: SizeInt): Integer;
@@ -338,6 +338,16 @@ begin
     w_u32(@w, 0); { fn id 0 = nil }
     w_u32(@w, LongWord(m^.ev[i].data));
   end;
+
+  { usart (v2 tail) }
+  w_u32(@w, LongWord(f^.rsr));
+  w_u32(@w, LongWord(f^.tsr));
+  w_u32(@w, LongWord(f^.rx_data));
+  w_u32(@w, LongWord(f^.rx_full));
+  w_u32(@w, LongWord(f^.tx_pending));
+  w_u32(@w, LongWord(f^.tx_data));
+  Move(f^.tx_timer, bits, 8); { IEEE-754 double, bit-exact }
+  w_u64(@w, bits);
   Result := w.len;
 end;
 
@@ -376,12 +386,14 @@ var
   ev_count: Integer;
   cycle: QWord;
   fn_id, data: LongWord;
+  version: LongWord;
 begin
   r.buf := buf; r.len := len; r.pos := 0; r.err := 0;
   r_bytes(@r, @magic[0], 4);
   if (r.err <> 0) or (magic[0] <> Ord('S')) or (magic[1] <> Ord('T')) or
      (magic[2] <> Ord('S')) or (magic[3] <> Ord('T')) then Exit(-1);
-  if r_u32(@r) <> STATE_VERSION then Exit(-1);
+  version := r_u32(@r);
+  if (version <> 1) and (version <> STATE_VERSION) then Exit(-1);
 
   m^.cycles := r_u64(@r);
   ram_size := r_u32(@r);
@@ -572,6 +584,29 @@ begin
     m^.ev[m^.ev_count].fn := nil;
     m^.ev[m^.ev_count].data := Integer(data);
     Inc(m^.ev_count);
+  end;
+
+  { usart (v2 tail; v1 files get power-on defaults) }
+  if version >= 2 then
+  begin
+    f^.rsr := Byte(r_u32(@r));
+    f^.tsr := Byte(r_u32(@r));
+    f^.rx_data := Byte(r_u32(@r));
+    f^.rx_full := Integer(r_u32(@r));
+    f^.tx_pending := Integer(r_u32(@r));
+    f^.tx_data := Byte(r_u32(@r));
+    bits := r_u64(@r);
+    Move(bits, f^.tx_timer, 8);
+  end
+  else
+  begin
+    f^.rsr := 0;
+    f^.tsr := MFP_TSR_EMPTY;
+    f^.rx_data := 0;
+    f^.rx_full := 0;
+    f^.tx_pending := 0;
+    f^.tx_data := 0;
+    f^.tx_timer := 0.0;
   end;
 
   if (r.err <> 0) or (r.pos <> r.len) then Exit(-1);

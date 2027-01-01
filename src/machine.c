@@ -28,6 +28,7 @@ Machine *machine_create(int pal, uint32_t ram_size) {
 void machine_destroy(Machine *m) {
     if (!m) return;
     fdc_close(m);
+    if (m->serial_rx_file) fclose(m->serial_rx_file);
     free(m->ram);
     free(m);
 }

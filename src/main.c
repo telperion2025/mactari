@@ -14,6 +14,7 @@ static void usage(const char *p) {
         "          [--floppy0 FILE] [--floppy1 FILE] [--hd FILE]\n"
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
         "          [--save-state FILE] [--load-state FILE] [--debug]\n"
+        "          [--serial-tx FILE] [--serial-rx FILE] [--serial-loopback]\n"
         "          [--realtime|--warp] [--scale N]\n"
         "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n"
         "config file: key=value lines (# comments); keys match long options without '--'\n"
@@ -22,10 +23,15 @@ static void usage(const char *p) {
 
 static int frame_count;
 static FILE *g_audio;
+static FILE *g_serial_tx;
 static void on_frame(Machine *m) { frame_count++; }
 static void on_audio(Machine *m, const int16_t *buf, int n) {
     (void)m;
     if (g_audio) fwrite(buf, sizeof(int16_t), n, g_audio);
+}
+static void on_serial_tx(Machine *m, uint8_t byte) {
+    (void)m;
+    if (g_serial_tx) { fputc(byte, g_serial_tx); fflush(g_serial_tx); }
 }
 
 int main(int argc, char **argv) {
@@ -80,6 +86,20 @@ int main(int argc, char **argv) {
         g_audio = fopen(cfg.audio, "wb");
         m->audio_samples = on_audio;
     }
+
+    /* RS-232 host bridge: host state, so it applies on the load-state
+     * path too (unlike rom/bin/floppy options) */
+    if (cfg.serial_tx[0]) {
+        g_serial_tx = fopen(cfg.serial_tx, "ab");
+        if (!g_serial_tx) { perror("serial-tx"); machine_destroy(m); return 1; }
+        m->serial_tx = on_serial_tx;
+    }
+    if (cfg.serial_rx[0]) {
+        m->serial_rx_file = fopen(cfg.serial_rx, "rb");
+        if (!m->serial_rx_file) { perror("serial-rx"); machine_destroy(m); return 1; }
+        m->serial_rx_pos = 0; /* deliver from the start of the file */
+    }
+    if (cfg.serial_loopback) m->serial_loopback = 1;
 
     if (cfg.bench > 0) {
         /* DBRA stress loop: MOVEQ #-1,D0 ; DBRA D0,* */
@@ -145,6 +165,7 @@ int main(int argc, char **argv) {
                 (unsigned long long)machine_state_hash(m));
     }
     if (g_audio) fclose(g_audio);
+    if (g_serial_tx) fclose(g_serial_tx);
     machine_destroy(m);
     return 0;
 }
