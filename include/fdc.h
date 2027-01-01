@@ -47,6 +47,26 @@ typedef struct Fdc {
     uint64_t byte_cycle;
 } Fdc;
 
+#define ST_SECTOR_SIZE 512
+
+/* ---- precise timing model (DEVLOG §20) ----
+ * WD1772 at 250 kbit/s: one byte every 32 us (256.67 cycles at the PAL
+ * 8.02105 MHz clock, 257.73 at NTSC) — rounded to whole cycles per
+ * machine.  Disk rotation: 300 RPM = 200 ms per revolution (index pulse
+ * once per rev, free-running phase from reset).  Type-I step rates per
+ * the TOS seekrate encoding (atari-wiki, cross-checked against the
+ * WD1772 command encoding): cmd bits 0-1 -> {6, 12, 2, 3} ms per track;
+ * +15 ms head settle when the verify flag (bit 2) is set; +15 ms before
+ * execution when the E flag (bit 4) is set on type II/III commands
+ * (ST-specific WD1772 datasheet, info-coach WD1772-JLG.pdf).
+ * Delays that depend on the disk (rotational latency, seek time) are
+ * modeled only when media is present; with no media, commands keep the
+ * legacy instant behavior (documented stub simplification). */
+#define FDC_BYTE_US        32.0    /* 250 kbit/s / 8 bits */
+#define FDC_REV_MS         200.0   /* 300 RPM */
+#define FDC_SETTLE_MS      15.0    /* verify-flag head settle / E-flag delay */
+#define FDC_ID_LEAD_BYTES  40      /* ID field + data mark before first DRQ */
+
 struct Machine;
 void fdc_reset(struct Machine *m);
 void fdc_write(struct Machine *m, uint32_t a, uint16_t v);

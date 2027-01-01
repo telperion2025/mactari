@@ -8,6 +8,53 @@
 #define ST_TRACKS 80
 #define ST_SECTOR 512
 
+/* ---- precise timing helpers (see include/fdc.h for the model) ---- */
+static double fdc_cpu_hz(Machine *m) {
+    return m->machine_pal ? CPU_HZ_PAL : CPU_HZ_NTSC;
+}
+
+/* one byte on the wire at 250 kbit/s (32 us), rounded to whole cycles */
+static uint64_t fdc_byte_cycles(Machine *m) {
+    return (uint64_t)(FDC_BYTE_US * 1e-6 * fdc_cpu_hz(m) + 0.5);
+}
+
+static uint64_t fdc_ms_cycles(Machine *m, double ms) {
+    return (uint64_t)(ms * 1e-3 * fdc_cpu_hz(m) + 0.5);
+}
+
+/* one disk revolution at 300 RPM (index pulse period) */
+static uint64_t fdc_rev_cycles(Machine *m) {
+    return fdc_ms_cycles(m, FDC_REV_MS);
+}
+
+/* WD1772 type-I stepping rate from command bits 0-1 (TOS seekrate
+ * encoding: 0=6ms, 1=12ms, 2=2ms, 3=3ms per track) */
+static uint64_t fdc_step_cycles(Machine *m, uint8_t cmd) {
+    static const double rate_ms[4] = { 6.0, 12.0, 2.0, 3.0 };
+    return fdc_ms_cycles(m, rate_ms[cmd & 3]);
+}
+
+/* rotational latency until the requested sector rotates under the head:
+ * sectors lie sequentially from the index pulse; the phase free-runs
+ * from reset.  Plus the ID-field/data-mark lead before the first DRQ,
+ * and the E-flag (bit 4) pre-execution delay on type II/III commands. */
+static uint64_t fdc_rot_latency(Machine *m) {
+    Fdc *f = &m->fdc;
+    uint64_t rev = fdc_rev_cycles(m);
+    uint64_t byte = fdc_byte_cycles(m);
+    uint64_t pos = m->cycles % rev;
+    uint64_t spt = f->geom_spt[f->cur_drive] ? (uint64_t)f->geom_spt[f->cur_drive] : ST_SPT;
+    int sector = f->sector;
+    uint64_t target, lat;
+    if (sector < 1) sector = 1;
+    if ((uint64_t)sector > spt) sector = (int)spt;
+    target = (uint64_t)(sector - 1) * (rev / spt);
+    lat = (target + rev - pos) % rev;
+    lat += FDC_ID_LEAD_BYTES * byte;
+    if (f->cmd & 0x10) lat += fdc_ms_cycles(m, FDC_SETTLE_MS); /* E flag */
+    return lat;
+}
+
 void fdc_reset(Machine *m) {
     Fdc *f = &m->fdc;
     f->status = 0x00; /* bit0 (busy) clear at reset */
@@ -238,7 +285,8 @@ static void fdc_do_read_sector(Machine *m) {
     f->sector_bytes_left = ST_SECTOR;
     f->dma_active = 1;
     f->drq = 1;
-    f->byte_cycle = m->cycles + 16;
+    /* first byte after the rotational latency (media present) */
+    f->byte_cycle = m->cycles + fdc_rot_latency(m);
     f->dma_dir = 0; /* FDC -> memory */
 }
 
@@ -253,8 +301,21 @@ static void fdc_do_write_sector(Machine *m) {
     f->sector_bytes_left = ST_SECTOR;
     f->dma_active = 1;
     f->drq = 1;
-    f->byte_cycle = m->cycles + 16;
+    f->byte_cycle = m->cycles + (f->img[f->cur_drive] ? fdc_rot_latency(m)
+                                                      : fdc_byte_cycles(m));
     f->dma_dir = 1; /* memory -> FDC */
+}
+
+/* type-I completion deferred by the step rate (+ verify settle): the
+ * track register updates immediately (as before), the busy clear and
+ * IRQ wait for the head to arrive.  Modeled only with media present;
+ * empty drives keep the legacy instant completion. */
+static void fdc_schedule_type1(Machine *m, uint64_t tracks) {
+    Fdc *f = &m->fdc;
+    uint64_t delay = tracks * fdc_step_cycles(m, f->cmd);
+    if (f->cmd & 0x04) delay += fdc_ms_cycles(m, FDC_SETTLE_MS); /* v flag */
+    f->cmd_done_cycle = m->cycles + delay;
+    f->pending_cmd = 2; /* type-I completion pending */
 }
 
 static void fdc_command(Machine *m, uint8_t cmd) {
@@ -266,20 +327,34 @@ static void fdc_command(Machine *m, uint8_t cmd) {
     switch (cmd & 0xF0) {
         case 0x00: /* restore */
             if (!fdc_drive_connected(f)) break; /* no drive: never completes */
-            f->track = 0; f->data = 0;
-            fdc_type1_done(m);
+            if (f->img[f->cur_drive]) {
+                uint64_t tracks = f->track;
+                f->track = 0; f->data = 0;
+                fdc_schedule_type1(m, tracks);
+            } else {
+                f->track = 0; f->data = 0;
+                fdc_type1_done(m);
+            }
             break;
         case 0x10: /* seek */
             if (!fdc_drive_connected(f)) break;
-            f->track = f->data;
-            fdc_type1_done(m);
+            if (f->img[f->cur_drive]) {
+                uint64_t tracks = (f->data > f->track) ? (uint64_t)(f->data - f->track)
+                                                       : (uint64_t)(f->track - f->data);
+                f->track = f->data;
+                fdc_schedule_type1(m, tracks);
+            } else {
+                f->track = f->data;
+                fdc_type1_done(m);
+            }
             break;
         case 0x20: case 0x30: case 0x40: case 0x50: case 0x60: case 0x70: /* step variants */
             if (!fdc_drive_connected(f)) break;
             if (cmd & 0x10) f->track += (cmd & 0x20) ? 1 : -1; /* step in/out */
             if (cmd & 0x40) { if (f->track < 255) f->track++; } /* step in */
             if (cmd & 0x20 && !(cmd & 0x40)) { if (f->track > 0) f->track--; }
-            fdc_type1_done(m);
+            if (f->img[f->cur_drive]) fdc_schedule_type1(m, 1);
+            else fdc_type1_done(m);
             break;
         case 0x80: case 0x90: /* read sector */
             fdc_do_read_sector(m);
@@ -292,6 +367,7 @@ static void fdc_command(Machine *m, uint8_t cmd) {
         case 0xD0: /* force interrupt */
             f->status &= ~0x01;
             f->dma_active = 0;
+            f->pending_cmd = 0; /* aborts a pending type-I completion too */
             fdc_irq(m, (cmd & 0x08) ? 1 : 0);
             if (!(cmd & 0x08)) fdc_irq(m, 0);
             break;
@@ -392,6 +468,17 @@ void fdc_write(Machine *m, uint32_t a, uint16_t v) {
 
 void fdc_advance(Machine *m, uint64_t cpu_cycles) {
     Fdc *f = &m->fdc;
+    uint64_t rev = fdc_rev_cycles(m);
+    /* index pulse: once per revolution (300 RPM), free-running phase
+     * from reset; the advance covers (cycles-cpu_cycles, cycles] */
+    if (rev && m->cycles >= cpu_cycles &&
+        (m->cycles / rev) != ((m->cycles - cpu_cycles) / rev))
+        dbg_log(m, DBG_EV_FDC_INDEX, (int32_t)(m->cycles / rev));
+    /* deferred type-I completion (seek/step/restore with media) */
+    if (f->pending_cmd == 2 && m->cycles >= f->cmd_done_cycle) {
+        f->pending_cmd = 0;
+        fdc_type1_done(m);
+    }
     if (!f->dma_active) return; /* fast path: nothing happening */
     while (cpu_cycles-- > 0) fdc_tick(m);
 }
@@ -399,7 +486,7 @@ void fdc_advance(Machine *m, uint64_t cpu_cycles) {
 void fdc_tick(Machine *m) {
     Fdc *f = &m->fdc;
     if (f->dma_active && m->cycles >= f->byte_cycle) {
-        f->byte_cycle = m->cycles + 8;
+        f->byte_cycle = m->cycles + fdc_byte_cycles(m); /* 32 us per byte */
         if (f->dma_dir == 0) {
             uint8_t b = 0;
             if (f->img[f->cur_drive]) fread(&b, 1, 1, f->img[f->cur_drive]);

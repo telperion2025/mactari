@@ -206,6 +206,7 @@ static const char *dbg_ev_name(int type) {
     case DBG_EV_BUS_ERROR: return "BERR";
     case DBG_EV_BREAKPOINT: return "BP";
     case DBG_EV_IKBD_IRQ: return "IKBD";
+    case DBG_EV_FDC_INDEX: return "IDX";
     }
     return "?";
 }

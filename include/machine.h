@@ -112,7 +112,8 @@ struct Machine {
 /* event types for the cycle-stamped log */
 enum {
     DBG_EV_VBL = 1, DBG_EV_HBL, DBG_EV_MFP_TIMER, DBG_EV_FDC_CMD,
-    DBG_EV_EXCEPTION, DBG_EV_BUS_ERROR, DBG_EV_BREAKPOINT, DBG_EV_IKBD_IRQ
+    DBG_EV_EXCEPTION, DBG_EV_BUS_ERROR, DBG_EV_BREAKPOINT, DBG_EV_IKBD_IRQ,
+    DBG_EV_FDC_INDEX
 };
 void dbg_log(Machine *m, int type, int32_t data);
 int  dbg_add_breakpoint(Machine *m, uint32_t addr); /* 0 ok, -1 full/dup */
