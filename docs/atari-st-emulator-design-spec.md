@@ -155,7 +155,7 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 ### 8.1 MFP features to emulate
 - 4 timers (A, B in event-count mode; C, D in delay mode), prescalers 1/4…1/200, data registers, interrupt enable/mask/pending registers (IERA/IERB, IPRA/IPRB, IMRA/IMRB, ISRA/ISRB), vector register (TOS sets base `$40` → vectors 64–79), in-service register.
 - GPIP port (8 bits) with per-bit edge/level sensitivity where used.
-- USART: RS-232 transmit/receive with Timer D baud rate; minimal viable: loopback/passthrough to host serial or file. *(Delivered as the minimal-viable stub — DEVLOG §17: UCR/RSR/TSR/UDR semantics with RSR/TSR bit-0 enable bits, buffer full/empty + overrun status, I10/I11/I12 interrupts, fixed ~1 ms character time, and a host bridge: `--serial-tx`/`--serial-rx` files, `--serial-loopback`, `serial_rx_push()` API + debugger `serial send`. Baud-accurate Timer D clocking not modelled yet.)*
+- USART: RS-232 transmit/receive with Timer D baud rate; minimal viable: loopback/passthrough to host serial or file. *(Delivered — DEVLOG §17/§18: UCR/RSR/TSR/UDR semantics with RSR/TSR bit-0 enable bits, buffer full/empty + overrun status, I10/I11/I12 interrupts, host bridge (`--serial-tx`/`--serial-rx`, `--serial-loopback`, `serial_rx_push()` API, debugger `serial send`), and baud-accurate clocking: chars shift bit by bit from timer D expiries at the programmed rate (UCR /16 included), with a fixed legacy char time when timer D is stopped.)*
 
 ### 8.2 Canonical ST interrupt assignments
 
@@ -318,8 +318,7 @@ desktop on both the C
 and Pascal implementations. Remaining open: the windowed/fullscreen GUI
 frontend with host audio (spec §13, needs a display toolkit decision),
 `.STX` copy protection and precise FDC timing (§17), high-res mono
-71 Hz output path, baud-accurate USART clocking (Timer D), and the TOS
-1.00–1.06 ROM matrix (ROMs unavailable).
+71 Hz output path, and the TOS 1.00–1.06 ROM matrix (ROMs unavailable).
 
 ## Appendix A: Clock frequencies (PAL)
 

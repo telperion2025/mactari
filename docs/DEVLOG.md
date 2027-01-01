@@ -535,3 +535,44 @@ Verification: all 11 C suites pass, clean rebuild zero warnings,
 `emutos.img` md5 unchanged, EmuTOS boot goldens unchanged (test_compat
 14/14 — the TSR read-back now returns buffer-empty where the old stub
 returned the written value; nothing at boot branches on it).
+
+## 18. Baud-accurate USART clocking (timer D bit clock, C + Pascal)
+
+DEVLOG §17 delivered the USART with a fixed ~1 ms legacy char time.
+This section makes the data path baud-accurate: when the guest programs
+**timer D** (the ST baud generator — confirmed by disassembling
+EmuTOS's Rsconf, which calls its timer-programming helper with timer
+select 3 = timer D, TCDCR low nibble + TDDR), the USART is clocked **bit
+by bit** from timer D expiries instead of a fixed delay.
+
+**Implementation** (`src/mfp.c`): each timer D expiry (delay mode) calls
+`usart_bit_clock()`; the UCR bit7 /16 divider counts 16 expiries per bit
+time, and a char completes after start+data+parity+stop bit times
+derived from the UCR format (bits 6-5 data bits, bit2 parity, bits 4-3
+stop). TX delivers and RX lands on the bit clock, so a guest that
+programs 9600 8N1 (timer D prescale /4 data 4, UCR $88) sees exactly
+10 bits x 256 MFP cycles ~ 1.04 ms per char, and the /16 bit changes
+the rate 16x as on hardware. RX bytes pushed by the host now land after
+one char time on the same bit clock (overrun flagged if the wire or
+buffer is still busy). When timer D is stopped, the legacy fixed char
+time keeps unprogrammed guests working (documented deviation from real
+hardware, which would never complete a char).
+
+**State format v3**: 32-byte tail appended after the v2 USART tail
+(tx_bitmode, tx_bits, tx_bits_needed, usart_div, rx_pend, rx_bits,
+rx_bits_needed, rx_pend_data). Readers accept v1/v2/v3; older files get
+power-on defaults for the new fields.
+
+**Tests**: `tests/test_serial.c` gains baud-accurate cases — tx delivery
+measured against the programmed rate (not delivered at 8300 CPU cycles,
+delivered by 8500 for 9600 8N1), the /16 bit (16x faster without it),
+rx landing after one char time, baud loopback, and state v3 round-trip
+plus v2/v1 compatibility (tail truncation). The `serial.s` demo now
+programs timer D itself (9600 baud) so the end-to-end guest test and
+the CLI smoke (`--serial-rx`/`--serial-tx` round-trip) exercise the
+baud path. Pascal mirror in `st_mfp.pas`/`st_state.pas`/`st_types.pas`
++`test_serial.pas`.
+
+Verification: all 11 C suites pass, clean rebuild zero warnings,
+`test_compat` 14/14 goldens unchanged (EmuTOS programs timer D at boot
+but transmits nothing during boot), `emutos.img` md5 unchanged.
