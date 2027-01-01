@@ -45,6 +45,19 @@ int main(void) {
     CHECK(bus_read8(m, 0x4000 + 511) == 0x5A);
     CHECK(fd->irq == 1);
 
+    /* runtime eject (M7 disk UI): present cleared, idempotent, and a
+       subsequent read on the empty drive reports the error status bit */
+    CHECK(fdc_eject_image(m, 0) == 0);
+    CHECK(fd->present[0] == 0);
+    CHECK(fd->img[0] == NULL);
+    CHECK(fd->img_name[0][0] == 0);
+    CHECK(fdc_eject_image(m, 0) == 0);      /* idempotent */
+    CHECK(fdc_eject_image(m, 2) == -1);     /* invalid drive */
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, 1);
+    fdc_write(m, 0xFF8606, 0x80); fdc_write(m, 0xFF8604, 0x80);
+    machine_run(m, 1000);
+    CHECK(fd->status & 0x04);
+
     machine_destroy(m);
     remove(path);
     if (failures == 0) printf("test_fdc: ALL PASS\n");

@@ -234,11 +234,11 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 
 ## 13. Host Integration
 
-- **Frontend:** windowed + fullscreen, integer-scaled framebuffer, optional CRT shader (host-side only), audio output via host audio API with ~10 ms buffer, configurable frame skip / warp mode for tests.
+- **Frontend:** windowed + fullscreen, integer-scaled framebuffer, optional CRT shader (host-side only), audio output via host audio API with ~10 ms buffer, configurable frame skip / warp mode for tests. *(Status: deferred — needs a display toolkit decision; the headless host delivers the testable substance: `--realtime`/`--warp` pacing with dynamic cycle budget, `--scale N` integer-scaled PPM output, `--audio FILE` dump. See DEVLOG §15.)*
 - **Input:** keyboard map file, mouse capture, gamepad → joystick.
-- **Disk UI:** insert/eject floppy A/B and ACSI images at runtime (trigger TOS rescan via `0xFFFC02`? — via IKBD/TOS: emulate disk-change by toggling and letting TOS poll; simplest: send a key or use menu → TOS re-reads on next access; acceptable).
+- **Disk UI:** insert/eject floppy A/B and ACSI images at runtime (trigger TOS rescan via `0xFFFC02`? — via IKBD/TOS: emulate disk-change by toggling and letting TOS poll; simplest: send a key or use menu → TOS re-reads on next access; acceptable). *(Status: done headless — `fdc_eject_image()` + debugger REPL `disk`/`disk <a|b> <file>`/`eject <a|b>`; TOS re-reads on next access.)*
 - **Debugger (nice-to-have):** CPU disassembly, memory viewer, breakpoint on address/exception, MFP/Shifter register viewer, event log with cycle stamps. Save states (full machine snapshot to single file).
-- **Config:** machine variant (520ST PAL/NTSC, 1040ST, RAM size, TOS image path, disk images, joystick mapping).
+- **Config:** machine variant (520ST PAL/NTSC, 1040ST, RAM size, TOS image path, disk images, joystick mapping). *(Status: done headless — `--config FILE` key=value files with defaults < file < CLI precedence; keys cover pal/ntsc, RAM, ROM, disk images, pacing, scale. Joystick mapping arrives with the input frontend.)*
 
 ---
 
@@ -267,7 +267,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 4. **M4 – Storage:** WD1772 + DMA with `.ST`/`.MSA`; TOS reads/writes floppy; ACSI hard disk image boots.
 5. **M5 – Interrupts/timers polished:** MFP timers exact; 200 Hz; RS-232 stub; Blitter.
 6. **M6 – Compatibility:** run target game/demo suite; fix timing; save states; debugger.
-7. **M7 – Release polish:** config UI, fullscreen, warp mode, docs.
+7. **M7 – Release polish:** config UI, fullscreen, warp mode, docs. *(Delivered headless: config file + CLI, realtime/warp pacing, runtime disk UI, scaled PPM output, docs — DEVLOG §15. The windowed/fullscreen GUI frontend is deferred pending a display toolkit decision.)*
 
 ---
 
@@ -294,19 +294,27 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 ## 19. Implementation Status (see `src/`, `tests/`, `README.md`)
 
 The spec is implemented as a C11 emulator core with a headless host. All
-milestones M1–M6 are functionally complete and covered by tests
+milestones M1–M7 are functionally complete and covered by tests
 (`make test`: CPU conformance, MFP 200 Hz timer, Shifter frame timing,
 WD1772+DMA sector I/O against `.ST` images, end-to-end integration,
-save states, debugger/disassembler, demo suite with golden hashes, and
-timing verification). M6 added: versioned save states with deterministic
+save states, debugger/disassembler, demo suite with golden hashes,
+timing verification, host configuration/pacing/scaled output). M6 added:
+versioned save states with deterministic
 resume, a scriptable debugger, a demo compatibility suite
 (`tests/golden/compat.txt`), and timing tests (hz_200 = 200 Hz; VBL
 50.05 Hz PAL / 59.81 Hz NTSC — real hardware reaches 59.92 Hz with
 262.5 interlaced lines, a < 0.2% documented deviation of the progressive
 263-line model; NTSC CPU clock 8.05397625 MHz per the real 32.215905 MHz
-master). EmuTOS 1.3 boots to a byte-identical AES desktop on both the C
-and Pascal implementations. M7 (`.STX` copy protection, precise FDC
-timing, GUI) remains open.
+master). M7 added (headless scope, DEVLOG §15): `--config FILE`
+configuration with defaults < file < CLI precedence, `--realtime`/
+`--warp` frame pacing with dynamic cycle budget, `--scale N` integer
+PPM upscale, and runtime floppy insert/eject via `fdc_eject_image()` +
+debugger REPL disk commands. EmuTOS 1.3 boots to a byte-identical AES
+desktop on both the C
+and Pascal implementations. Remaining open: the windowed/fullscreen GUI
+frontend with host audio (spec §13, needs a display toolkit decision),
+`.STX` copy protection and precise FDC timing (§17), high-res mono
+71 Hz output path, and the TOS 1.00–1.06 ROM matrix (ROMs unavailable).
 
 ## Appendix A: Clock frequencies (PAL)
 

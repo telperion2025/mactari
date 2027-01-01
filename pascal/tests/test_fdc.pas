@@ -61,6 +61,18 @@ begin
   Check(bus_read8(m, $4000 + 511) = $5A, 'byte511');
   Check(fd^.irq = 1, 'irq');
 
+  { runtime eject (M7 disk UI): present cleared, idempotent, and a
+    subsequent read on the empty drive reports the error status bit }
+  Check(fdc_eject_image(m, 0) = 0, 'eject ok');
+  Check(fd^.present[0] = 0, 'eject clears present');
+  Check(fd^.img_name[0] = '', 'eject clears name');
+  Check(fdc_eject_image(m, 0) = 0, 'eject idempotent');
+  Check(fdc_eject_image(m, 2) = -1, 'eject invalid drive');
+  fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, 1);
+  fdc_write(m, $FF8606, $80); fdc_write(m, $FF8604, $80);
+  machine_run(m, 1000);
+  Check((fd^.status and $04) <> 0, 'read on empty drive errors');
+
   machine_destroy(m);
   DeleteFile(path);
   if failures = 0 then WriteLn('test_fdc: ALL PASS');

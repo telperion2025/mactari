@@ -366,3 +366,58 @@ timing-suite numbers.
 
 Verification: 9 C suites + 4 asm68k suites pass locally; CI green
 (c-tests, pascal-tests, toolchain-parity) on PR #6.
+
+## 15. M7 — Release polish, headless scope (config, pacing, disk UI, docs)
+
+Spec §16 defines M7 as "Release polish: config UI, fullscreen, warp mode,
+docs" and §13 describes a windowed + fullscreen frontend with host audio.
+Scope decision (agreed with the user): deliver M7's headless substance
+now — configuration, frame pacing / warp mode, runtime disk UI, scaled
+output, docs — and defer the windowed/fullscreen GUI frontend, which
+needs a display toolkit decision (SDL2 or similar) the repo does not
+have; the sandbox also has no display to verify a GUI against. No new
+dependencies were added.
+
+**Configuration** (`include/host.h`, `src/host.c`): `HostConfig` with
+defaults, a key=value config file (`#` comments, whitespace-tolerant,
+strict value parsing with file:line error reports), and CLI parsing with
+**defaults < config file < CLI** precedence — `--config` is applied in a
+first pass so the command line always wins regardless of position. Keys
+match the long options without `--`. The module is separate from
+`main.c` so `tests/test_host.c` can link it without a `main()`.
+
+**Frame pacing** (`HostPacer`): `--realtime` locks presentation to the
+emulated video rate (frame_cycles / CPU clock = 50.05 Hz PAL, 59.81 Hz
+NTSC) using clock_gettime + nanosleep; if the host falls more than one
+frame behind, the deadline resyncs (catch-up, no death spiral).
+`--warp` (the historical default) never sleeps. Every frames-run reports
+`pace: <mode>, <wall> s wall, <fps> fps (target <hz> Hz)`. Verified
+live: 5 realtime frames = 0.100 s wall = 50.0 fps against the 50.05 Hz
+target; the unit test asserts the realtime lower bound (nanosleep can
+only overshoot) and that warp never sleeps.
+
+**Scaled output**: `--scale N` (1..8) integer nearest-neighbour PPM
+upscale, row-buffered; `tests/test_host.c` verifies header dimensions
+and exact 2x2 pixel-block replication with no bleed between neighbours.
+
+**Runtime disk UI** (spec §13 "Disk UI", headless form): `fdc_eject_image()`
+closes the image, clears present/name, and aborts any in-progress DMA on
+that drive so the CPU cannot hang on DRQ; the debugger REPL gained
+`disk` (A/B + hd status), `disk <a|b> <file>` (insert), `eject <a|b>`.
+TOS re-reads on its next access (the spec's "simplest" option). Covered
+by `test_fdc` (eject semantics, error status on read from an empty
+drive) and a scripted-REPL test in `test_debug`.
+
+**Pascal mirrors**: `st_emu.pas` gained the same config file / pacing /
+scale features (clock_gettime + nanosleep via libc, matching the C
+semantics; the config `debug` key is accepted with a warning since the
+Pascal host has no debugger — pre-existing gap), and `st_fdc.pas` gained
+`fdc_eject_image` with `test_fdc.pas` checks. CI green on all three jobs.
+
+**Deferred with the GUI frontend** (documented in spec §13): windowed +
+fullscreen display, integer-scaled *window* presentation (the PPM dump
+has it), CRT shader, host audio API output (the `--audio FILE` dump
+exists), configurable frame skip, and an on-screen config/disk UI.
+
+Verification: 10 C suites + 4 asm68k suites + selftest 37/37; CI green
+(c-tests, pascal-tests, toolchain-parity) on PR #8.

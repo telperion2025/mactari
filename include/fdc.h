@@ -53,6 +53,9 @@ void fdc_advance(struct Machine *m, uint64_t cpu_cycles); /* bulk */
 void fdc_set_porta(struct Machine *m, uint8_t porta); /* PSG port A: drive/side select */
 int  fdc_open_image(struct Machine *m, int drive, const char *path);
 int  fdc_open_hd(struct Machine *m, const char *path);
+/* eject a floppy at runtime (host/disk-UI command): closes the image,
+ * clears present, aborts any in-progress DMA on that drive */
+int  fdc_eject_image(struct Machine *m, int drive);
 void fdc_close(struct Machine *m);
 
 #endif

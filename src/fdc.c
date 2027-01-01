@@ -48,6 +48,22 @@ int fdc_open_image(Machine *m, int drive, const char *path) {
     return 0;
 }
 
+int fdc_eject_image(Machine *m, int drive) {
+    Fdc *f = &m->fdc;
+    if (drive < 0 || drive > 1) return -1;
+    if (f->img[drive]) { fclose(f->img[drive]); f->img[drive] = NULL; }
+    f->present[drive] = 0;
+    f->img_name[drive][0] = 0;
+    if (f->cur_drive == drive) {
+        /* abort any in-progress transfer so the CPU cannot hang on DRQ */
+        f->dma_active = 0;
+        f->drq = 0;
+        f->status &= ~0x01;
+        f->pending_cmd = 0;
+    }
+    return 0;
+}
+
 int fdc_open_hd(Machine *m, const char *path) {
     Fdc *f = &m->fdc;
     if (f->hd_img) fclose(f->hd_img);
