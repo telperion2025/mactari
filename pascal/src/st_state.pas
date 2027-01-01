@@ -15,7 +15,7 @@ uses
   st_types, st_sys, st_machine, st_fdc;
 
 const
-  STATE_VERSION = 2;
+  STATE_VERSION = 3;
 
 function machine_state_size(m: PMachine): SizeInt;
 function machine_state_write(m: PMachine; buf: PByte; cap: SizeInt): Integer;
@@ -349,6 +349,15 @@ begin
   w_u32(@w, LongWord(f^.tx_data));
   Move(f^.tx_timer, bits, 8); { IEEE-754 double, bit-exact }
   w_u64(@w, bits);
+  { usart baud-accurate clocking (v3 tail) }
+  w_u32(@w, LongWord(f^.tx_bitmode));
+  w_u32(@w, LongWord(f^.tx_bits));
+  w_u32(@w, LongWord(f^.tx_bits_needed));
+  w_u32(@w, LongWord(f^.usart_div));
+  w_u32(@w, LongWord(f^.rx_pend));
+  w_u32(@w, LongWord(f^.rx_bits));
+  w_u32(@w, LongWord(f^.rx_bits_needed));
+  w_u32(@w, LongWord(f^.rx_pend_data));
   Result := w.len;
 end;
 
@@ -394,7 +403,7 @@ begin
   if (r.err <> 0) or (magic[0] <> Ord('S')) or (magic[1] <> Ord('T')) or
      (magic[2] <> Ord('S')) or (magic[3] <> Ord('T')) then Exit(-1);
   version := r_u32(@r);
-  if (version <> 1) and (version <> STATE_VERSION) then Exit(-1);
+  if (version <> 1) and (version <> 2) and (version <> STATE_VERSION) then Exit(-1);
 
   m^.cycles := r_u64(@r);
   ram_size := r_u32(@r);
@@ -608,6 +617,29 @@ begin
     f^.tx_pending := 0;
     f^.tx_data := 0;
     f^.tx_timer := 0.0;
+  end;
+  { usart baud-accurate clocking (v3 tail; older files get defaults) }
+  if version >= 3 then
+  begin
+    f^.tx_bitmode := Integer(r_u32(@r));
+    f^.tx_bits := Integer(r_u32(@r));
+    f^.tx_bits_needed := Integer(r_u32(@r));
+    f^.usart_div := Integer(r_u32(@r));
+    f^.rx_pend := Integer(r_u32(@r));
+    f^.rx_bits := Integer(r_u32(@r));
+    f^.rx_bits_needed := Integer(r_u32(@r));
+    f^.rx_pend_data := Byte(r_u32(@r));
+  end
+  else
+  begin
+    f^.tx_bitmode := 0;
+    f^.tx_bits := 0;
+    f^.tx_bits_needed := 0;
+    f^.usart_div := 0;
+    f^.rx_pend := 0;
+    f^.rx_bits := 0;
+    f^.rx_bits_needed := 0;
+    f^.rx_pend_data := 0;
   end;
 
   if (r.err <> 0) or (r.pos <> r.len) then Exit(-1);

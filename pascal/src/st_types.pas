@@ -64,8 +64,8 @@ const
   MFP_TSR_ENABLE  = $01;   { bit0: transmitter enable (writable) }
   MFP_TSR_EMPTY   = $80;   { bit7: transmit buffer empty }
 
-  { USART stub timing (mirrors include/mfp.h): one byte per ~1 ms,
-    host rx-file poll every ~2 ms of emulated time }
+  { USART stub timing (mirrors include/mfp.h): legacy fixed char time
+    (~1 ms) when timer D is stopped; host rx-file poll every ~2 ms }
   SERIAL_CHAR_CPU_CYCLES = 8192.0;
   SERIAL_POLL_CPU_CYCLES = 16384.0;
 
@@ -162,7 +162,16 @@ type
     rx_full: Integer;             { receiver buffer holds an unread byte }
     tx_pending: Integer;          { a transmitted byte is in flight }
     tx_data: Byte;                { byte being transmitted }
-    tx_timer: Double;             { MFP clocks until the tx byte completes }
+    tx_timer: Double;             { legacy mode: MFP clocks until tx completes }
+    { baud-accurate mode (timer D bit clock; see st_mfp.pas) }
+    tx_bitmode: Integer;          { 1 = tx clocked by the timer D bit clock }
+    tx_bits: Integer;
+    tx_bits_needed: Integer;
+    usart_div: Integer;           { timer D expiries accumulated toward 1 bit }
+    rx_pend: Integer;             { host byte on the wire, not yet landed }
+    rx_bits: Integer;
+    rx_bits_needed: Integer;
+    rx_pend_data: Byte;
   end;
 
   Psg = record
