@@ -259,3 +259,32 @@ Pascal port: all of the above mirrored in `pascal/src` + `pascal/tests`.
 Note: no `fpc` toolchain is available in the development sandbox, so the
 Pascal side could not be compile-verified here; the C side is fully
 verified (clean build, all suites pass, pixel-verified desktop).
+
+## 13. CI fix: asm68k MOVEM mask convention (C + Pascal assemblers)
+
+PR #5's first CI run failed `c-tests` and `pascal-tests` with the identical
+signature: `test_emulator_selftest` checks=37 errors=4 (toolchain-parity
+passed — both assemblers were wrong the same way). A probe hooking the
+selftest's `check` subroutine showed all four failures were the MOVEM
+round-trip (checks 7-10): `movem.l (sp)+,d0-d2/a0` loaded zeros.
+
+Root cause: section 11 corrected the **CPU** MOVEM mask semantics to real
+68000 behavior (verified against Musashi: predecrement interprets mask bit
+*i* as register 15-*i*; all other modes use bit *i* = register *i*, i.e.
+bit 0 = D0 .. bit 15 = A7), but the **assemblers** still emitted the
+bit-reversed mask (bit 15 = D0) for *every* addressing mode. CPU and
+assembler disagreed for every non-predecrement MOVEM.
+
+Fix (mirrored in `tools/asm68k/src/encode.c` and
+`pascal/tools/asm68k/asm_encode.pas`): `parse_reglist` now builds the mask
+in normal order (bit 0 = D0 .. bit 15 = A7), and `enc_movem` bit-reverses
+the 16 mask bits only when the EA mode is predecrement (mode 4) — matching
+what real assemblers emit and what the corrected CPU expects. Updated the
+`movem.w d0-d1,(a0)` expectation in both `test_encode` suites (mask
+$C000 -> $0003) and added pinning cases for a non-palindrome mask in both
+modes (`movem.l d0-d2/a0,(a0)` -> $0107; `...,-(sp)` -> $E080).
+
+Verification: selftest re-assembles with pop mask $0107 / push mask $E080
+and passes 37/37 (errors=0); all asm68k unit tests, both emulator
+integration tests, the ld68k link test, and all five root C suites pass;
+EmuTOS desktop still renders (ROM md5 unchanged, CPU untouched).

@@ -172,7 +172,9 @@ int main(void) {
     CASE("movem.l d0 -(sp)",  "movem.l d0,-(sp)\n", 0x48, 0xE7, 0x80, 0x00);
     CASE("movem.l (sp)+ all", "movem.l (sp)+,d0-d7/a0-a7\n",
          0x4C, 0xDF, 0xFF, 0xFF);
-    CASE("movem.w d0-d1,(a0)", "movem.w d0-d1,(a0)\n", 0x48, 0x90, 0xC0, 0x00);
+    CASE("movem.w d0-d1,(a0)", "movem.w d0-d1,(a0)\n", 0x48, 0x90, 0x00, 0x03);
+    CASE("movem.l d0-d2/a0,(a0)", "movem.l d0-d2/a0,(a0)\n", 0x48, 0xD0, 0x01, 0x07);
+    CASE("movem.l d0-d2/a0,-(sp)", "movem.l d0-d2/a0,-(sp)\n", 0x48, 0xE7, 0xE0, 0x80);
 
     /* --- bit ops --- */
     CASE("btst d0,d1",   "btst d0,d1\n", 0x01, 0x01);
