@@ -21,6 +21,9 @@ procedure fdc_advance(m: PMachine; cpu_cycles: QWord);
 procedure fdc_set_porta(m: PMachine; porta: Byte); { PSG port A: drive/side select }
 function  fdc_open_image(m: PMachine; drive: Integer; const path: string): Integer;
 function  fdc_open_hd(m: PMachine; const path: string): Integer;
+{ eject a floppy at runtime: close image, clear present, abort any
+  in-progress DMA on that drive so the CPU cannot hang on DRQ }
+function  fdc_eject_image(m: PMachine; drive: Integer): Integer;
 procedure fdc_close(m: PMachine);
 
 implementation
@@ -122,6 +125,29 @@ begin
   end;
   if not open_rw(f^.hd_img, path) then Exit(-1);
   f^.hd_name := path;
+  Result := 0;
+end;
+
+function fdc_eject_image(m: PMachine; drive: Integer): Integer;
+var
+  f: PFdc;
+begin
+  f := @m^.fdc;
+  if (drive < 0) or (drive > 1) then Exit(-1);
+  if f^.present[drive] <> 0 then
+  begin
+    Close(f^.img[drive]);
+    f^.present[drive] := 0;
+  end;
+  f^.img_name[drive] := '';
+  if f^.cur_drive = drive then
+  begin
+    { abort any in-progress transfer so the CPU cannot hang on DRQ }
+    f^.dma_active := 0;
+    f^.drq := 0;
+    f^.status := f^.status and $FE;
+    f^.pending_cmd := 0;
+  end;
   Result := 0;
 end;
 
