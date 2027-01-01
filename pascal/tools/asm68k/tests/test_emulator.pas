@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_emulator.pas — run the asm68k-assembled vbl_demo.bin on the Pascal
   Atari ST emulator and verify machine state.  Ported from test_emulator.c.
   Usage: test_emulator [path-to-vbl_demo.bin] }

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_emulator_selftest.pas — assemble examples/selftest.s with the Pascal
   asm68k, run it on the Pascal emulator, verify the instruction self-test.
   Ported from test_emulator_selftest.c.

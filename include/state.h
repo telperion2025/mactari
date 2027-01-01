@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* state.h — full machine save states (snapshot / restore / hash).
  *
  * Format: little-endian, versioned, field-by-field (no raw struct dumps,

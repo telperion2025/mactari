@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_emulator.c — integration: run the asm68k-assembled vbl_demo.bin
  * on the Atari_ST emulator and verify the resulting machine state.
  *

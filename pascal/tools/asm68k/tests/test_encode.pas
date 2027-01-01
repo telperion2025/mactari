@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_encode.pas — golden instruction-encoding tests.
   Ported from tools/asm68k/tests/test_encode.c }
 program test_encode;

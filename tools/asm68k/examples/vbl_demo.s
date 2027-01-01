@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; vbl_demo.s — asm68k demo for the Atari_ST emulator (video output)
 ;
 ; Assembles to a flat binary loaded at $0 (reset vectors included):

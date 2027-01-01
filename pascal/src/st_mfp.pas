@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_mfp.pas — Motorola 68901 MFP.  Ported from src/mfp.c. }
 unit st_mfp;
 

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* machine.c — machine lifecycle, scheduler, run loop */
 #include "machine.h"
 #include <stdlib.h>

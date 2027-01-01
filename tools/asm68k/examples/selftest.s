@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; selftest.s — asm68k milestone-2 self-test, run on the Atari_ST emulator
 ;
 ; Exercises the newly added instructions: shifts/rotates (register and

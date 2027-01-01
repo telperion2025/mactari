@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_emulator_vbl.pas — run asm68k-assembled vbl_count.bin on the Pascal
   emulator; verify VBL interrupts.  Ported from test_emulator_vbl.c.
   Usage: test_emulator_vbl [path-to-vbl_count.bin] }

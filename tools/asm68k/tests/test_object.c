@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_object.c — object mode (-c): sections, xdef/xref, relocations,
  * and the .o68 writer */
 #include "asm68k.h"

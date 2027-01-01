@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* asm68k.c — line parser, directives, multi-pass fixpoint driver
  *
  * Assembly runs several sizing passes over the source until all symbol

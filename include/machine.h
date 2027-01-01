@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* machine.h — central machine state for the Atari ST emulator */
 #ifndef MACHINE_H
 #define MACHINE_H

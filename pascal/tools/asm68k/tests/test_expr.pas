@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_expr.pas — expression evaluator unit tests.  Ported from test_expr.c }
 program test_expr;
 

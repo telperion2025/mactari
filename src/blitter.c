@@ -1,3 +1,8 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
+   Based in part on do_blit() in EmuTOS vdi/vdi_raster.c:
+   Copyright 2002 Joachim Hoenig (blitter)
+   Copyright 2003-2025 The EmuTOS development team
+   GPL, version 2 or at your option any later version. */
 /* blitter.c — Atari ST blitter (STE/Mega ST), functional model.
  *
  * The blit algorithm is a direct port of do_blit() in EmuTOS vdi/vdi_raster.c

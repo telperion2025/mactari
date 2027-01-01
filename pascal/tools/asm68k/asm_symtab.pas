@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { asm_symtab.pas — case-sensitive symbol table, open addressing, FNV-1a.
   Ported from tools/asm68k/src/symtab.c }
 unit asm_symtab;

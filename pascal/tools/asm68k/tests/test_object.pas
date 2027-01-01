@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_object.pas — object mode (-c): sections, xdef/xref, relocations, .o68 writer.
   Ported from tools/asm68k/tests/test_object.c }
 program test_object;

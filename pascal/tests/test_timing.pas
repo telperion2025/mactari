@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_timing.pas — M6 timing verification (spec section 15):
   hz_200 accuracy (MFP Timer C /64 x 192 = 200 Hz) over 10 emulated
   seconds on PAL and NTSC; VBL rate (PAL 50.05 Hz, NTSC 59.81 Hz at the

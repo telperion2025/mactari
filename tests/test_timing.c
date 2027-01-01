@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_timing.c — M6 timing verification (spec section 15, "Timing
  * tests": measure emulated hz_200 accuracy; verify VBL count = 50/60
  * per second; verify floppy read of a full track completes in the

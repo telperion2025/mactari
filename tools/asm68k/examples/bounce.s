@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; bounce.s — VBL-synced bouncing ball demo (golden frame-hash test)
 ;
 ; Assembles to a flat binary loaded at $0:

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* state.c — full machine save states.  See include/state.h for the format. */
 #include "state.h"
 #include <stdlib.h>

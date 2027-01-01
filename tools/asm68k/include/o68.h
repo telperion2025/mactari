@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* o68.h — shared definition of the asm68k/ld68k object file format (.o68)
  *
  * All integers big-endian.  Layout:

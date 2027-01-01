@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_integration.c — hand-assembled 68000 program: video fill + VBL counting */
 #include "machine.h"
 #include <stdio.h>

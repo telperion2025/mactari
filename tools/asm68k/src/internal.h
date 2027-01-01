@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* internal.h — shared internals between asm68k translation units */
 #ifndef ASM68K_INTERNAL_H
 #define ASM68K_INTERNAL_H

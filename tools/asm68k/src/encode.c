@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* encode.c — effective-address parsing and instruction encoding
  *
  * All encodings are standard MC68000 (see the M68000 PRM).  Sizing

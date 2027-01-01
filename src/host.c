@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* host.c — headless host services: configuration (file + CLI), frame
  * pacing (realtime / warp), integer-scaled PPM dump. See host.h. */
 #define _POSIX_C_SOURCE 199309L

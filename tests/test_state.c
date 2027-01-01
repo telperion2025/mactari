@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_state.c — save states: memory + file round-trip, deterministic
  * re-run after restore, and the spec's golden regression test
  * (snapshot at EmuTOS desktop, restore, verify identical state hash).

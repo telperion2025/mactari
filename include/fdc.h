@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* fdc.h — WD1772 floppy controller + DMA + ACSI */
 #ifndef FDC_H
 #define FDC_H

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_fdc.pas — WD1772 floppy controller + DMA + ACSI.  Ported from src/fdc.c. }
 unit st_fdc;
 

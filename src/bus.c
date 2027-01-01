@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* bus.c — memory map and MMIO dispatch */
 #include "machine.h"
 #include <string.h>

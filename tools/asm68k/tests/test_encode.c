@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_encode.c — golden instruction-encoding tests
  *
  * Expected bytes were hand-derived from the M68000 PRM and cross-checked

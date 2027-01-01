@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_mfp.c — MFP timer C 200 Hz interrupt test */
 #include "machine.h"
 #include <stdio.h>

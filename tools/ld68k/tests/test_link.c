@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_link.c — integration: assemble mod_main.s + mod_video.s with
  * asm68k -c, link them with ld68k, run the result on the Atari_ST
  * emulator, and verify the cross-module calls and data relocation.

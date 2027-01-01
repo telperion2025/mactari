@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_m68k.c — 68000 core unit tests with hand-assembled code */
 #include "machine.h"
 #include <stdio.h>

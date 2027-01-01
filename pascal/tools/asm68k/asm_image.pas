@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { asm_image.pas — flat binary image with absolute-address writes and gap filling.
   Ported from tools/asm68k/src/image.c }
 unit asm_image;

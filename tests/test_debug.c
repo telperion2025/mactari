@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_debug.c — debugger: breakpoints, exception break, event log,
  * machine_step equivalence, disassembler, and the scripted REPL.
  * Run from the repo root via `make test`. */

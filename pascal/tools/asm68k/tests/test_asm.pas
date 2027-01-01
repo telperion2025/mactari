@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_asm.pas — directives, symbols, fixpoint convergence, error handling.
   Ported from tools/asm68k/tests/test_asm.c }
 program test_asm;

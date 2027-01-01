@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* disasm.c — 68000 disassembler mirroring the emulator's own decoder
  * (src/m68k_ops.c) mask-for-mask, so the displayed instruction is always
  * the one the CPU will execute.  Reads memory directly (RAM/ROM only) so

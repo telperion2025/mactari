@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; serial.s — RS-232 USART host-bridge demo (full-duplex integration test)
 ;
 ; Assembles to a flat binary loaded at $0.

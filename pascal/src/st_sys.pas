@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_sys.pas — bus, I/O-page dispatch, scheduler, IPL aggregation, m68k_set_ipl.
   Ported from src/bus.c, src/io.c and the scheduler/IPL parts of src/machine.c
   and src/m68k_core.c.  Owns the cross-cutting functions that the device units

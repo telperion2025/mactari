@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* main.c — headless host: load flat binary/ROM, run frames (warp or
  * realtime-paced), dump scaled PPM framebuffer and raw audio.
  * Configuration: defaults < --config FILE < CLI args (see host.h). */

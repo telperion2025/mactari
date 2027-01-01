@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_compat.c — M6 compatibility suite: hand-assembled demo programs
  * plus the EmuTOS desktop, verified against golden hashes in
  * tests/golden/compat.txt (spec section 15: "run a set of games/demos

@@ -1,3 +1,4 @@
+; Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE.
 ; sound.s — YM2149 PSG demo (golden audio-hash test)
 ;
 ; Assembles to a flat binary loaded at $0:

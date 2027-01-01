@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_host.c — headless host services: config file + CLI parsing
  * (precedence, errors), integer-scaled PPM dump, frame pacing
  * (realtime lower bound / warp no-sleep). */

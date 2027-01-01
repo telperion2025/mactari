@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { asm68k.pas — line parser, directives, multi-pass fixpoint driver, .o68 writer.
   Ported from tools/asm68k/src/asm68k.c }
 unit asm68k;

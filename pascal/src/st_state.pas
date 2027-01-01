@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { st_state.pas — full machine save states.  Ported from src/state.c.
   Format: little-endian, versioned, field-by-field (no raw struct dumps) so
   the C and Pascal implementations produce byte-identical files.  See

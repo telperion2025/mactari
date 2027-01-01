@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* asm68k.h — public interface for the asm68k 68000 cross-assembler
  *
  * Milestone 1: two-pass (fixpoint) assembler, Motorola syntax, flat

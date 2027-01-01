@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* debug.c — debugger support: cycle-stamped event log, address/exception
  * breakpoints, a host-side symbol table, and the scriptable headless
  * frontend (dbg_repl).  None of this state is part of save states

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { o68.pas — shared definition of the .o68 object file format.
   Ported from tools/asm68k/include/o68.h }
 unit o68;

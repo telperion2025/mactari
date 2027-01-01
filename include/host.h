@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* host.h — headless host services: configuration (file + CLI), frame
  * pacing (realtime / warp), and integer-scaled framebuffer dump.
  * Kept separate from main.c so tests can link them without a main(). */

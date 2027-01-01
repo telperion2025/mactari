@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
 { test_compat.pas — M6 compatibility suite: hand-assembled demo programs
   plus the EmuTOS desktop, verified against the golden hashes in
   ../tests/golden/compat.txt (shared with the C suite tests/test_compat.c;

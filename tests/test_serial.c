@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
 /* test_serial.c — MFP 68901 USART (RS-232) stub + host bridge tests.
  *
  * Covers: register semantics (UCR/RSR/TSR/UDR), tx/rx enable bits,
