@@ -55,6 +55,20 @@ begin
   check_asm(name, src, exp);
 end;
 
+procedure Case_Fail(const name, src: string);
+var
+  a: AsmState;
+begin
+  asm_init(a);
+  a.diag_open := False;
+  if asm_source(a, src, name) = 0 then
+  begin
+    WriteLn('FAIL ' + name + ': assembly unexpectedly succeeded');
+    Inc(failures);
+  end;
+  asm_free(a);
+end;
+
 var
   a: AsmState;
   exp: array of Byte;
@@ -197,7 +211,8 @@ begin
   Case_('cmpm.b (a0)+,(a1)+', 'cmpm.b (a0)+,(a1)+' + #10, [$B3, $08]);
   Case_('cmpm.l (a2)+,(a3)+', 'cmpm.l (a2)+,(a3)+' + #10, [$B7, $8A]);
   Case_('chk d0,d1',       'chk d0,d1' + #10, [$43, $80]);
-  Case_('chk.l d2,d0',     'chk.l d2,d0' + #10, [$41, $C2]);
+  Case_('chk.w d2,d0',     'chk.w d2,d0' + #10, [$41, $82]);
+  Case_Fail('chk.l rejected (68020+)', 'chk.l d2,d0' + #10);
   Case_('mulu d0,d1',      'mulu d0,d1' + #10, [$C2, $C0]);
   Case_('muls (a0),d3',    'muls (a0),d3' + #10, [$C7, $D0]);
   Case_('divu d1,d2',      'divu d1,d2' + #10, [$84, $C1]);
