@@ -274,21 +274,7 @@ begin
   stx_file_header(tf, 1);
   stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, $80, 2);
   Close(tf);
-  Check(fdc_open_image(tm, 0, bad) = -1, 'stx fuzzy sector rejected');
-
-  Assign(tf, bad);
-  Rewrite(tf, 1);
-  stx_file_header(tf, 1);
-  stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, $10, 2);
-  Close(tf);
-  Check(fdc_open_image(tm, 0, bad) = -1, 'stx RNF rejected');
-
-  Assign(tf, bad);
-  Rewrite(tf, 1);
-  stx_file_header(tf, 1);
-  stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, $08, 2);
-  Close(tf);
-  Check(fdc_open_image(tm, 0, bad) = -1, 'stx CRC error rejected');
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx fuzzy mask too short rejected');
 
   Assign(tf, bad);
   Rewrite(tf, 1);
@@ -321,6 +307,247 @@ begin
   Check(fdc_open_image(tm, 0, bad) = -1, 'stx no sectors rejected');
 
   DeleteFile(bad);
+  DeleteFile(tpath);
+  machine_destroy(tm);
+end;
+
+{ ---- STX copy-protection phase 1: status bits + fuzzy bytes ---- }
+type
+  TProtSector = record
+    num, scode, flags, fill: Byte;
+  end;
+
+{ complex track with per-sector descriptor flags and an optional fuzzy
+  mask record between the descriptors and the data area.  RNF sectors
+  get garbage size/offset fields (they carry no data). }
+procedure stx_prot_track(var f: File; cyl, side: Integer;
+                         const sec: array of TProtSector;
+                         const mask: array of Byte);
+var
+  data_len, rec_size, off: LongWord;
+  i, n: Integer;
+  buf: array[0..ST_SECTOR - 1] of Byte;
+  maskcopy: array of Byte;
+  b: Byte;
+begin
+  n := Length(sec);
+  data_len := 0;
+  for i := 0 to n - 1 do
+    if (sec[i].flags and STX_SECTOR_RNF) = 0 then
+      data_len := data_len + ST_SECTOR;
+  rec_size := 16 + LongWord(n) * 16 + LongWord(Length(mask)) + data_len;
+  put32le(f, rec_size);
+  put32le(f, LongWord(Length(mask)));
+  put16le(f, n);
+  put16le(f, 1);              { flags: sector descriptors }
+  put16le(f, 0);
+  b := Byte(cyl or (side shl 7));
+  BlockWrite(f, b, 1);
+  b := 0;
+  BlockWrite(f, b, 1);
+  off := 0;
+  for i := 0 to n - 1 do
+  begin
+    if (sec[i].flags and STX_SECTOR_RNF) <> 0 then put32le(f, $DEADBEEF)
+    else put32le(f, off);
+    put16le(f, 0); put16le(f, 0);
+    b := Byte(cyl); BlockWrite(f, b, 1);
+    b := Byte(side); BlockWrite(f, b, 1);
+    b := sec[i].num; BlockWrite(f, b, 1);
+    b := sec[i].scode; BlockWrite(f, b, 1);
+    put16le(f, 0);
+    b := sec[i].flags; BlockWrite(f, b, 1);
+    b := 0; BlockWrite(f, b, 1);
+    if (sec[i].flags and STX_SECTOR_RNF) = 0 then off := off + ST_SECTOR;
+  end;
+  SetLength(maskcopy, Length(mask));
+  if Length(mask) > 0 then Move(mask[0], maskcopy[0], Length(mask));
+  if Length(maskcopy) > 0 then BlockWrite(f, maskcopy[0], Length(maskcopy));
+  for i := 0 to n - 1 do
+  begin
+    if (sec[i].flags and STX_SECTOR_RNF) <> 0 then Continue;
+    FillChar(buf[0], ST_SECTOR, sec[i].fill);
+    BlockWrite(f, buf[0], ST_SECTOR);
+  end;
+end;
+
+procedure test_stx_protection;
+var
+  tpath: string;
+  tf: File;
+  tm, m2: PMachine;
+  i, diff: Integer;
+  sec: array[0..8] of TProtSector;
+  mask: array[0..1023] of Byte;
+  buf512: array[0..511] of Byte;
+  zero_byte, one_byte, two_byte, fuzzy_byte: Byte;
+  a, b: Byte;
+begin
+  zero_byte := 0; one_byte := 1; two_byte := 2;
+  fuzzy_byte := STX_SECTOR_FUZZY;
+  tpath := '/tmp/test_fdc_prot_pascal.stx';
+  sec[0].num := 1; sec[0].scode := 2; sec[0].flags := 0; sec[0].fill := $5A;
+  sec[1].num := 2; sec[1].scode := $B7; sec[1].flags := STX_SECTOR_RNF; sec[1].fill := 0;
+  sec[2].num := 3; sec[2].scode := 2; sec[2].flags := STX_SECTOR_CRC; sec[2].fill := $C3;
+  sec[3].num := 4; sec[3].scode := 2; sec[3].flags := STX_SECTOR_DELETED; sec[3].fill := $7E;
+  sec[4].num := 5; sec[4].scode := 2; sec[4].flags := STX_SECTOR_FUZZY; sec[4].fill := $AB;
+  sec[5].num := 6; sec[5].scode := 2; sec[5].flags := STX_SECTOR_FUZZY; sec[5].fill := $CD;
+  sec[6].num := 7; sec[6].scode := 2; sec[6].flags := 0; sec[6].fill := 0;
+  sec[7].num := 8; sec[7].scode := 2; sec[7].flags := 0; sec[7].fill := 0;
+  sec[8].num := 9; sec[8].scode := 2; sec[8].flags := 0; sec[8].fill := 0;
+  FillChar(mask[0], 512, $0F);      { sector 5: low nibble stable }
+  FillChar(mask[512], 512, $F0);    { sector 6: high nibble stable }
+
+  Assign(tf, tpath);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_prot_track(tf, 0, 0, sec, mask);
+  Close(tf);
+
+  tm := machine_create(1, 512 * 1024);
+  bus_write32(tm, 0, $8000);
+  bus_write32(tm, 4, $1000);
+  bus_write16(tm, $1000, $60FE); { bra.s * }
+  machine_reset(tm);
+
+  Check(fdc_open_image(tm, 0, tpath) = 0, 'prot open');
+  Check((tm^.fdc.geom_spt[0] = 9) and (tm^.fdc.geom_heads[0] = 1) and
+        (tm^.fdc.geom_tracks[0] = 1), 'prot geom');
+  Check(tm^.fdc.stx_meta[0] <> nil, 'prot meta allocated');
+
+  { plain sector: data lands, no error bits }
+  fdc_read_sector(tm, $01, 0, 1, $40);
+  Check(bus_read8(tm, $4000) = $5A, 'prot plain data');
+  Check((tm^.fdc.status and $38) = 0, 'prot plain no error bits');
+
+  { RNF sector: status bit 4, IRQ, and NO data written to the buffer }
+  for i := 0 to 511 do bus_write8(tm, $5000 + i, $EE);
+  fdc_read_sector(tm, $01, 0, 2, $50);
+  Check((tm^.fdc.status and STX_SECTOR_RNF) <> 0, 'prot RNF status');
+  Check(tm^.fdc.irq = 1, 'prot RNF irq');
+  for i := 0 to 511 do
+    if bus_read8(tm, $5000 + i) <> $EE then begin Check(False, 'prot RNF no data'); Break; end;
+
+  { CRC error sector: data lands AND status bit 3 at completion }
+  fdc_read_sector(tm, $01, 0, 3, $42);
+  Check(bus_read8(tm, $4200) = $C3, 'prot CRC data');
+  Check((tm^.fdc.status and STX_SECTOR_CRC) <> 0, 'prot CRC status');
+
+  { deleted data mark: status bit 5 }
+  fdc_read_sector(tm, $01, 0, 4, $44);
+  Check(bus_read8(tm, $4400) = $7E, 'prot deleted data');
+  Check((tm^.fdc.status and STX_SECTOR_DELETED) <> 0, 'prot deleted status');
+
+  { a new command clears the previous error bits }
+  fdc_read_sector(tm, $01, 0, 1, $40);
+  Check((tm^.fdc.status and $38) = 0, 'prot error bits cleared');
+  Check(bus_read8(tm, $4000) = $5A, 'prot plain data again');
+
+  { fuzzy sector 5 (mask 0x0F): low nibble stable, high nibble varies }
+  fdc_read_sector(tm, $01, 0, 5, $50);
+  fdc_read_sector(tm, $01, 0, 5, $52);
+  diff := 0;
+  for i := 0 to 511 do
+  begin
+    a := bus_read8(tm, $5000 + i);
+    b := bus_read8(tm, $5200 + i);
+    if ((a and $0F) <> $0B) or ((b and $0F) <> $0B) then
+    begin Check(False, 'prot fuzzy5 stable nibble'); Break; end;
+    if (a and $F0) <> (b and $F0) then diff := 1;
+  end;
+  Check(diff = 1, 'prot fuzzy5 varies');
+
+  { fuzzy sector 6 (mask 0xF0): high nibble stable, low nibble varies —
+    also proves the mask pointer advanced past sector 5's 512 bytes }
+  fdc_read_sector(tm, $01, 0, 6, $50);
+  fdc_read_sector(tm, $01, 0, 6, $52);
+  diff := 0;
+  for i := 0 to 511 do
+  begin
+    a := bus_read8(tm, $5000 + i);
+    b := bus_read8(tm, $5200 + i);
+    if ((a and $F0) <> $C0) or ((b and $F0) <> $C0) then
+    begin Check(False, 'prot fuzzy6 stable nibble'); Break; end;
+    if (a and $0F) <> (b and $0F) then diff := 1;
+  end;
+  Check(diff = 1, 'prot fuzzy6 varies');
+
+  { state round-trip: metadata is rebuilt from img_name on load }
+  Check(machine_save_state(tm, '/tmp/test_fdc_prot_pas.stst') = 0, 'prot state save');
+  m2 := machine_create(1, 512 * 1024);
+  Check(machine_load_state(m2, '/tmp/test_fdc_prot_pas.stst') = 0, 'prot state load');
+  Check(m2^.fdc.stx_meta[0] <> nil, 'prot state meta rebuilt');
+  fdc_read_sector(m2, $01, 0, 2, $50);
+  Check((m2^.fdc.status and STX_SECTOR_RNF) <> 0, 'prot state RNF');
+  fdc_read_sector(m2, $01, 0, 3, $42);
+  Check((m2^.fdc.status and STX_SECTOR_CRC) <> 0, 'prot state CRC');
+  Check(bus_read8(m2, $4200) = $C3, 'prot state CRC data');
+  fdc_read_sector(m2, $01, 0, 5, $50);
+  fdc_read_sector(m2, $01, 0, 5, $52);
+  diff := 0;
+  for i := 0 to 511 do
+  begin
+    a := bus_read8(m2, $5000 + i);
+    b := bus_read8(m2, $5200 + i);
+    if ((a and $0F) <> $0B) or ((b and $0F) <> $0B) then
+    begin Check(False, 'prot state fuzzy stable'); Break; end;
+    if (a and $F0) <> (b and $F0) then diff := 1;
+  end;
+  Check(diff = 1, 'prot state fuzzy varies');
+  machine_destroy(m2);
+  DeleteFile('/tmp/test_fdc_prot_pas.stst');
+
+  { eject frees the metadata }
+  Check(fdc_eject_image(tm, 0) = 0, 'prot eject');
+  Check(tm^.fdc.stx_meta[0] = nil, 'prot eject frees meta');
+
+  { a fuzzy mask record extending beyond the track record is corrupt }
+  tpath := '/tmp/test_fdc_prot_bad_pascal.stx';
+  Assign(tf, tpath);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  put32le(tf, 16 + 16 + 512);   { record: header + 1 descriptor + data }
+  put32le(tf, $FFFF);           { fuzzy count far beyond the record }
+  put16le(tf, 1);               { one sector }
+  put16le(tf, 1);               { complex track }
+  put16le(tf, 0);
+  BlockWrite(tf, zero_byte, 1); BlockWrite(tf, zero_byte, 1);
+  put32le(tf, 16 + 16);         { data offset }
+  put16le(tf, 0); put16le(tf, 0);
+  BlockWrite(tf, zero_byte, 1); BlockWrite(tf, zero_byte, 1);
+  BlockWrite(tf, one_byte, 1);  { sector number 1 }
+  BlockWrite(tf, two_byte, 1);  { size code 2 }
+  put16le(tf, 0);
+  BlockWrite(tf, fuzzy_byte, 1); BlockWrite(tf, zero_byte, 1);
+  FillChar(buf512[0], 512, $55);
+  BlockWrite(tf, buf512[0], 512);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, tpath) = -1, 'prot bad fuzzy mask rejected');
+  DeleteFile(tpath);
+
+  { a simple track ignores the fuzzy field (Hatari behavior) }
+  tpath := '/tmp/test_fdc_prot_simple_pascal.stx';
+  Assign(tf, tpath);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  put32le(tf, 16 + 512);        { record: header + one sector }
+  put32le(tf, 999);             { fuzzy field: must be ignored }
+  put16le(tf, 1);               { one sector }
+  put16le(tf, 0);               { simple track }
+  put16le(tf, 0);
+  BlockWrite(tf, zero_byte, 1); BlockWrite(tf, zero_byte, 1);
+  FillChar(buf512[0], 512, $77);
+  BlockWrite(tf, buf512[0], 512);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, tpath) = 0, 'prot simple open');
+  Check(tm^.fdc.stx_meta[0] = nil, 'prot simple no meta');
+  fdc_read_sector(tm, $01, 0, 1, $40);
+  Check(bus_read8(tm, $4000) = $77, 'prot simple data');
+  Check((tm^.fdc.status and $38) = 0, 'prot simple no error bits');
+  Check(fdc_eject_image(tm, 0) = 0, 'prot simple eject');
+  DeleteFile(tpath);
+
+  tpath := '/tmp/test_fdc_prot_pascal.stx';
   DeleteFile(tpath);
   machine_destroy(tm);
 end;
@@ -592,6 +819,7 @@ begin
   DeleteFile(mpath);
 
   test_stx;
+  test_stx_protection;
   test_precise_timing;
 
   machine_destroy(m);
