@@ -552,6 +552,355 @@ begin
   machine_destroy(tm);
 end;
 
+{ ---- STX phase 2: raw track images + READ TRACK/READ ADDRESS (DEVLOG §24) ---- }
+type
+  TRawSector = record
+    id_track, id_head, id_sector, id_size: Byte;
+    id_crc: Word;
+    flags, fill: Byte;
+  end;
+
+{ complex track with an optional raw MFM image between the descriptors
+  and the sector data area (offsets relative to the end of the image,
+  Hatari pSectorsImageData).  flags: bit0 descriptors, $40 image,
+  $80 image preceded by a sync-position word. }
+procedure stx_raw_track(var f: File; cyl, side, n: Integer;
+                        const sec: array of TRawSector;
+                        mfm_size, flags: Integer;
+                        const image: array of Byte; image_len, sync_pos: Integer);
+var
+  data_len, rec_size, off: LongWord;
+  hdr, i: Integer;
+  buf: array[0..ST_SECTOR - 1] of Byte;
+  b: Byte;
+begin
+  data_len := 0;
+  for i := 0 to n - 1 do
+    if (sec[i].flags and STX_SECTOR_RNF) = 0 then
+      data_len := data_len + ST_SECTOR;
+  if (flags and $80) <> 0 then hdr := 4 else hdr := 2;
+  rec_size := 16 + LongWord(n) * 16 + data_len;
+  if (flags and $40) <> 0 then
+    rec_size := rec_size + LongWord(hdr + image_len);
+  put32le(f, rec_size);
+  put32le(f, 0);              { fuzzy mask }
+  put16le(f, n);
+  put16le(f, flags);
+  put16le(f, mfm_size);
+  b := Byte(cyl or (side shl 7)); BlockWrite(f, b, 1);
+  b := 0; BlockWrite(f, b, 1);
+  off := 0;
+  for i := 0 to n - 1 do
+  begin
+    if (sec[i].flags and STX_SECTOR_RNF) <> 0 then put32le(f, $DEADBEEF)
+    else put32le(f, off);
+    put16le(f, 100);          { bit position }
+    put16le(f, 0);            { read time }
+    b := sec[i].id_track; BlockWrite(f, b, 1);
+    b := sec[i].id_head; BlockWrite(f, b, 1);
+    b := sec[i].id_sector; BlockWrite(f, b, 1);
+    b := sec[i].id_size; BlockWrite(f, b, 1);
+    b := Byte(sec[i].id_crc shr 8); BlockWrite(f, b, 1);
+    b := Byte(sec[i].id_crc and $FF); BlockWrite(f, b, 1);
+    b := sec[i].flags; BlockWrite(f, b, 1);
+    b := 0; BlockWrite(f, b, 1);
+    if (sec[i].flags and STX_SECTOR_RNF) = 0 then off := off + ST_SECTOR;
+  end;
+  if (flags and $40) <> 0 then
+  begin
+    if (flags and $80) <> 0 then put16le(f, sync_pos);
+    put16le(f, image_len);
+    if image_len > 0 then BlockWrite(f, image[0], image_len);
+  end;
+  for i := 0 to n - 1 do
+  begin
+    if (sec[i].flags and STX_SECTOR_RNF) <> 0 then Continue;
+    FillChar(buf[0], ST_SECTOR, sec[i].fill);
+    BlockWrite(f, buf[0], ST_SECTOR);
+  end;
+end;
+
+{ issue a type-III command with a DMA destination; returns cycles used }
+function fdc_type3(m: PMachine; porta, track: Integer; cmd: Byte;
+                   dma_mid: Integer; guard: QWord): QWord;
+var
+  t0: QWord;
+begin
+  fdc_set_porta(m, porta);
+  fdc_write(m, $FF8609, $00);
+  fdc_write(m, $FF860B, Word(dma_mid));
+  fdc_write(m, $FF860D, $00);
+  fdc_write(m, $FF8606, $82); fdc_write(m, $FF8604, Word(track));
+  fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, 1);
+  m^.fdc.irq := 0;
+  fdc_write(m, $FF8606, $80);
+  fdc_write(m, $FF8604, cmd);
+  t0 := m^.cycles;
+  while (m^.fdc.irq = 0) and (m^.cycles - t0 < guard) do
+    machine_run(m, 256);
+  Result := m^.cycles - t0;
+end;
+
+function test_crc16(crc: Word; b: Byte): Word;
+var
+  i: Integer;
+begin
+  crc := crc xor (Word(b) shl 8);
+  for i := 0 to 7 do
+    if (crc and $8000) <> 0 then crc := Word((crc shl 1) xor $1021)
+    else crc := Word(crc shl 1);
+  Result := crc;
+end;
+
+procedure test_stx_rawtrack;
+var
+  m, m2: PMachine;
+  tf: File;
+  i, j: Integer;
+  img64: array[0..63] of Byte;
+  img32: array[0..31] of Byte;
+  img16: array[0..15] of Byte;
+  s00, s01: array[0..1] of TRawSector;
+  s10: array[0..0] of TRawSector;
+  crc: Word;
+  tpath, tsimp, tbad: string;
+  id: array[0..3] of Byte;
+  v: string;
+  zb, ob, tb: Byte;
+begin
+  zb := 0; ob := 1; tb := 2;
+  tpath := '/tmp/test_fdc_raw_pascal.stx';
+  tsimp := '/tmp/test_fdc_raw_simple_pascal.stx';
+  tbad := '/tmp/test_fdc_raw_bad_pascal.stx';
+
+  { mastered ID track/head deliberately disagree with the record }
+  s00[0].id_track := 5; s00[0].id_head := 1; s00[0].id_sector := 1;
+  s00[0].id_size := 2; s00[0].id_crc := $BEEF; s00[0].flags := 0; s00[0].fill := $5A;
+  s00[1].id_track := 0; s00[1].id_head := 0; s00[1].id_sector := 2;
+  s00[1].id_size := 2; s00[1].id_crc := $1234;
+  s00[1].flags := STX_SECTOR_CRC; s00[1].fill := $C3;
+  s01[0].id_track := 0; s01[0].id_head := 1; s01[0].id_sector := 1;
+  s01[0].id_size := 2; s01[0].id_crc := $7777; s01[0].flags := 0; s01[0].fill := $77;
+  s01[1].id_track := 0; s01[1].id_head := 1; s01[1].id_sector := 2;
+  s01[1].id_size := 2; s01[1].id_crc := $8888;
+  s01[1].flags := STX_SECTOR_RNF or STX_SECTOR_CRC; s01[1].fill := 0;
+  s10[0].id_track := 1; s10[0].id_head := 0; s10[0].id_sector := 1;
+  s10[0].id_size := 2; s10[0].id_crc := $CAFE; s10[0].flags := 0; s10[0].fill := $99;
+
+  for i := 0 to 63 do img64[i] := Byte(i);
+  for i := 0 to 31 do img32[i] := Byte($A0 + i);
+  for i := 0 to 15 do img16[i] := Byte($B0 + i);
+
+  { CRC algorithm ground truth: CRC-16/CCITT-FALSE check vector }
+  crc := $FFFF;
+  v := '123456789';
+  for i := 1 to 9 do crc := test_crc16(crc, Byte(v[i]));
+  Check(crc = $29B1, 'raw crc16 check vector');
+
+  Assign(tf, tpath);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 4);
+  stx_raw_track(tf, 0, 0, 2, s00, 6268, $41, img64, 64, 0);   { image }
+  stx_raw_track(tf, 0, 1, 2, s01, 6268, $C1, img32, 32, 7);   { image+sync }
+  stx_raw_track(tf, 1, 0, 1, s10, 700, $01, img16, 0, 0);      { no image }
+  stx_raw_track(tf, 2, 0, 0, s10, 0, $40, img16, 16, 0);       { image only }
+  Close(tf);
+
+  m := machine_create(1, 512 * 1024);
+  bus_write32(m, 0, $8000);
+  bus_write32(m, 4, $1000);
+  bus_write16(m, $1000, $60FE); { bra.s * }
+  machine_reset(m);
+
+  Check(fdc_open_image(m, 0, tpath) = 0, 'raw open');
+  Check((m^.fdc.geom_spt[0] = 2) and (m^.fdc.geom_heads[0] = 2) and
+        (m^.fdc.geom_tracks[0] = 3), 'raw geom');
+  Check((m^.fdc.stx_raw[0] <> nil) and (m^.fdc.stx_raw_count[0] = 6), 'raw index');
+  Check((m^.fdc.stx_raw[0][0].raw_size = 64) and
+        (m^.fdc.stx_raw[0][0].sync_pos = 0), 'raw t0s0 info');
+  Check((m^.fdc.stx_raw[0][1].raw_size = 32) and
+        (m^.fdc.stx_raw[0][1].sync_pos = 7), 'raw t0s1 info');
+  Check((m^.fdc.stx_raw[0][2].raw_off = STX_RAW_NONE) and
+        (m^.fdc.stx_raw[0][2].mfm_size = 700), 'raw t1s0 info');
+  Check(m^.fdc.stx_raw[0][4].raw_size = 16, 'raw t2s0 info');
+
+  { sector reads: data lives after the raw image }
+  fdc_read_sector(m, $01, 0, 1, $40);
+  Check(bus_read8(m, $4000) = $5A, 'raw sector data after image');
+  Check((m^.fdc.status and $38) = 0, 'raw sector no error');
+  fdc_read_sector(m, $01, 0, 2, $42);
+  Check(bus_read8(m, $4200) = $C3, 'raw sector2 data');
+  Check((m^.fdc.status and STX_SECTOR_CRC) <> 0, 'raw sector2 crc');
+  fdc_read_sector(m, $00, 0, 1, $44);   { side 1 }
+  Check(bus_read8(m, $4400) = $77, 'raw side1 data');
+
+  { READ TRACK t0s0: streams the 64 raw image bytes exactly }
+  for i := 0 to 127 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $01, 0, $E0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'raw readtrack irq');
+  for i := 0 to 63 do
+    if bus_read8(m, $6000 + i) <> Byte(i) then
+    begin Check(False, 'raw readtrack image bytes'); Break; end;
+  Check(bus_read8(m, $6000 + 64) = $EE, 'raw readtrack exactly 64');
+
+  { READ TRACK t0s1 (image + sync word): 32 bytes }
+  for i := 0 to 63 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $00, 0, $E0, $60, 4000000);
+  for i := 0 to 31 do
+    if bus_read8(m, $6000 + i) <> Byte($A0 + i) then
+    begin Check(False, 'raw readtrack sync bytes'); Break; end;
+  Check(bus_read8(m, $6000 + 32) = $EE, 'raw readtrack sync exactly 32');
+
+  { READ TRACK t2s0 (image-only track): 16 bytes }
+  for i := 0 to 31 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $01, 2, $E0, $60, 4000000);
+  for i := 0 to 15 do
+    if bus_read8(m, $6000 + i) <> Byte($B0 + i) then
+    begin Check(False, 'raw readtrack imageonly bytes'); Break; end;
+  Check(bus_read8(m, $6000 + 16) = $EE, 'raw readtrack imageonly exactly 16');
+
+  { READ TRACK t1s0 (no image): synthesized standard track, mfm 700 }
+  for i := 0 to 719 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $01, 1, $E0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'raw synth irq');
+  for i := 0 to 59 do
+    if bus_read8(m, $6000 + i) <> $4E then
+    begin Check(False, 'raw synth gap1'); Break; end;
+  for i := 60 to 71 do
+    if bus_read8(m, $6000 + i) <> $00 then
+    begin Check(False, 'raw synth gap2'); Break; end;
+  Check((bus_read8(m, $6000 + 72) = $A1) and
+        (bus_read8(m, $6000 + 75) = $FE), 'raw synth idam');
+  { mastered ID field + stored ID CRC }
+  Check((bus_read8(m, $6000 + 76) = 1) and (bus_read8(m, $6000 + 77) = 0) and
+        (bus_read8(m, $6000 + 78) = 1) and (bus_read8(m, $6000 + 79) = 2),
+        'raw synth mastered id');
+  Check((bus_read8(m, $6000 + 80) = $CA) and
+        (bus_read8(m, $6000 + 81) = $FE), 'raw synth id crc');
+  Check((bus_read8(m, $6000 + 116) = $A1) and
+        (bus_read8(m, $6000 + 119) = $FB), 'raw synth datamark');
+  for i := 120 to 631 do
+    if bus_read8(m, $6000 + i) <> $99 then
+    begin Check(False, 'raw synth data'); Break; end;
+  { data CRC over A1 A1 A1 FB + 512 x $99 }
+  crc := $FFFF;
+  for j := 0 to 2 do crc := test_crc16(crc, $A1);
+  crc := test_crc16(crc, $FB);
+  for j := 0 to 511 do crc := test_crc16(crc, $99);
+  Check(bus_read8(m, $6000 + 632) = Byte(crc shr 8), 'raw synth data crc hi');
+  Check(bus_read8(m, $6000 + 633) = Byte(crc and $FF), 'raw synth data crc lo');
+  for i := 634 to 699 do
+    if bus_read8(m, $6000 + i) <> $4E then
+    begin Check(False, 'raw synth gap4+5'); Break; end;
+  Check(bus_read8(m, $6000 + 700) = $EE, 'raw synth exactly 700');
+
+  { READ ADDRESS t0s0: 6 mastered ID bytes of the next sector }
+  for i := 0 to 15 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $01, 0, $C0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'raw readaddr irq');
+  Check(bus_read8(m, $6000 + 6) = $EE, 'raw readaddr exactly 6');
+  if m^.fdc.dma_next_sector = 1 then
+  begin
+    Check((bus_read8(m, $6000) = 5) and (bus_read8(m, $6001) = 1) and
+          (bus_read8(m, $6002) = 1) and (bus_read8(m, $6003) = 2),
+          'raw readaddr mastered id 1');
+    Check((bus_read8(m, $6004) = $BE) and (bus_read8(m, $6005) = $EF),
+          'raw readaddr mastered crc 1');
+    Check((m^.fdc.status and STX_SECTOR_CRC) = 0, 'raw readaddr no crc 1');
+  end
+  else
+  begin
+    Check(m^.fdc.dma_next_sector = 2, 'raw readaddr next 2');
+    Check((bus_read8(m, $6000) = 0) and (bus_read8(m, $6001) = 0) and
+          (bus_read8(m, $6002) = 2) and (bus_read8(m, $6003) = 2),
+          'raw readaddr mastered id 2');
+    Check((bus_read8(m, $6004) = $12) and (bus_read8(m, $6005) = $34),
+          'raw readaddr mastered crc 2');
+    Check((m^.fdc.status and STX_SECTOR_CRC) <> 0, 'raw readaddr crc 2');
+  end;
+
+  { READ ADDRESS t0s1: RNF+CRC ID field reports the CRC error bit }
+  fdc_type3(m, $00, 0, $C0, $60, 4000000);
+  if m^.fdc.dma_next_sector = 2 then
+    Check((m^.fdc.status and STX_SECTOR_CRC) <> 0, 'raw readaddr rnf+crc')
+  else
+    Check((m^.fdc.dma_next_sector = 1) and ((m^.fdc.status and $38) = 0),
+      'raw readaddr side1 clean');
+
+  { state round-trip: raw track index rebuilt from img_name on load }
+  Check(machine_save_state(m, '/tmp/test_fdc_raw_pascal.stst') = 0, 'raw state save');
+  m2 := machine_create(1, 512 * 1024);
+  Check(machine_load_state(m2, '/tmp/test_fdc_raw_pascal.stst') = 0, 'raw state load');
+  Check((m2^.fdc.stx_raw[0] <> nil) and
+        (m2^.fdc.stx_raw[0][0].raw_size = 64), 'raw state index rebuilt');
+  for i := 0 to 79 do bus_write8(m2, $6000 + i, $EE);
+  fdc_type3(m2, $01, 0, $E0, $60, 4000000);
+  for i := 0 to 63 do
+    if bus_read8(m2, $6000 + i) <> Byte(i) then
+    begin Check(False, 'raw state readtrack bytes'); Break; end;
+  machine_destroy(m2);
+  DeleteFile('/tmp/test_fdc_raw_pascal.stst');
+
+  Check(fdc_eject_image(m, 0) = 0, 'raw eject');
+  Check((m^.fdc.stx_raw[0] = nil) and (m^.fdc.stx_track_blob[0] = nil),
+    'raw eject frees');
+  machine_destroy(m);
+  DeleteFile(tpath);
+
+  { READ ADDRESS on a descriptor-less (simple) track: physical ID
+    field with a computed CRC }
+  Assign(tf, tsimp);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_simple_track(tf, 0, 0, 1, $55);
+  Close(tf);
+  m := machine_create(1, 512 * 1024);
+  bus_write32(m, 0, $8000);
+  bus_write32(m, 4, $1000);
+  bus_write16(m, $1000, $60FE);
+  machine_reset(m);
+  Check(fdc_open_image(m, 0, tsimp) = 0, 'raw simple open');
+  for i := 0 to 15 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $01, 0, $C0, $60, 4000000);
+  Check((bus_read8(m, $6000) = 0) and (bus_read8(m, $6001) = 0) and
+        (bus_read8(m, $6002) = 1) and (bus_read8(m, $6003) = 2),
+        'raw simple physical id');
+  crc := $FFFF;
+  id[0] := 0; id[1] := 0; id[2] := 1; id[3] := 2;
+  for j := 0 to 2 do crc := test_crc16(crc, $A1);
+  crc := test_crc16(crc, $FE);
+  for j := 0 to 3 do crc := test_crc16(crc, id[j]);
+  Check(bus_read8(m, $6004) = Byte(crc shr 8), 'raw simple crc hi');
+  Check(bus_read8(m, $6005) = Byte(crc and $FF), 'raw simple crc lo');
+  machine_destroy(m);
+  DeleteFile(tsimp);
+
+  { an image whose size word exceeds its record is corrupt }
+  Assign(tf, tbad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  put32le(tf, 16 + 16 + 2 + 4);   { record: header + 1 descr + hdr + 4 }
+  put32le(tf, 0);
+  put16le(tf, 1);
+  put16le(tf, $41);               { descriptors + image }
+  put16le(tf, 0);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  put32le(tf, 0);                 { data offset }
+  put16le(tf, 0); put16le(tf, 0);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  BlockWrite(tf, ob, 1);          { sector number 1 }
+  BlockWrite(tf, tb, 1);          { size code 2 }
+  put16le(tf, 0);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  put16le(tf, 100);               { image size far beyond the record }
+  BlockWrite(tf, zb, 4);
+  Close(tf);
+  m := machine_create(1, 512 * 1024);
+  Check(fdc_open_image(m, 0, tbad) = -1, 'raw bad image rejected');
+  machine_destroy(m);
+  DeleteFile(tbad);
+end;
+
 procedure test_precise_timing;
 const
   REV = 1604210; { 200 ms PAL }
@@ -820,6 +1169,7 @@ begin
 
   test_stx;
   test_stx_protection;
+  test_stx_rawtrack;
   test_precise_timing;
 
   machine_destroy(m);

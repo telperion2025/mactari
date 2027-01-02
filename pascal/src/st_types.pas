@@ -114,6 +114,21 @@ const
   STX_SECTOR_FUZZY   = $80;
   STX_NO_FUZZY       = $FFFFFFFF;
 
+  { STX track-record flags (header word at offset 10) }
+  STX_TRACK_SECTORS    = $01;   { sector descriptor block present }
+  STX_TRACK_IMAGE      = $40;   { raw MFM track image present }
+  STX_TRACK_IMAGE_SYNC = $80;   { image preceded by a sync-position word }
+  STX_RAW_NONE         = $FFFFFFFF;
+
+  { standard track layout used to synthesize a track for READ TRACK when
+    the image has no raw track dump (Hatari FDC_TRACK_LAYOUT_STANDARD_*) }
+  FDC_TRACK_BYTES_STANDARD = 6268;
+  FDC_GAP1  = 60;               { 0x4E track pre-gap }
+  FDC_GAP2  = 12;               { 0x00 sector ID pre-gap }
+  FDC_GAP3A = 22;               { 0x4E sector ID post-gap }
+  FDC_GAP3B = 12;               { 0x00 sector data pre-gap }
+  FDC_GAP4  = 40;               { 0x4E sector data post-gap }
+
 type
   PMachine = ^Machine;
 
@@ -239,6 +254,22 @@ type
   StxSectorMeta = record
     flags: Byte;          { STX_SECTOR_* bits }
     fuzzy_off: LongWord;  { offset into Fdc.stx_fuzzy[], or STX_NO_FUZZY }
+    { ID field as mastered in the descriptor (READ ADDRESS returns these,
+      which may deliberately disagree with the physical location) }
+    id_track, id_head, id_sector, id_size: Byte;
+    id_crc: Word;         { big-endian in the file }
+    bit_pos: Word;        { ID field bit position within the track }
+    id_valid: Byte;       { 1 when a descriptor carried this sector }
+  end;
+
+  { Per-track STX info (host state, indexed cyl*geom_heads + side) }
+  PStxTrackInfo = ^StxTrackInfo;
+  StxTrackInfo = record
+    raw_off: LongWord;    { raw image offset into Fdc.stx_track_blob, or STX_RAW_NONE }
+    raw_size: Word;       { raw image bytes }
+    sync_pos: Word;       { sync word position (STX_TRACK_IMAGE_SYNC), else 0 }
+    mfm_size: Word;       { track header MFMSize (bits for simple tracks) }
+    is_simple: Byte;      { track record without a descriptor block }
   end;
 
   Fdc = record
@@ -282,6 +313,11 @@ type
     stx_meta_count: array[0..1] of LongWord;
     stx_fuzzy: array[0..1] of PByte;      { fuzzy mask blob }
     stx_fuzzy_size: array[0..1] of LongWord;
+    stx_raw: array[0..1] of PStxTrackInfo; { per-track raw image index }
+    stx_raw_count: array[0..1] of LongWord;
+    stx_track_blob: array[0..1] of PByte;  { raw MFM track images }
+    stx_track_blob_size: array[0..1] of LongWord;
+    dma_next_sector: Integer;              { READ ADDRESS: ID field being streamed }
   end;
 
   TEvent = record

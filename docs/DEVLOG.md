@@ -791,3 +791,68 @@ round-trip (metadata rebuilt on load), eject freeing metadata, rejection
 of an out-of-record fuzzy mask, and simple-track fuzzy-field ignore.
 Pascal mirrored in `pascal/tests/test_fdc.pas`. Full `make test`: 12/12
 suites pass, zero warnings, `build/emutos.img` md5 unchanged.
+
+## 24. STX copy protection, phase 2 — raw track images + READ TRACK/READ ADDRESS (C + Pascal)
+
+Second of three planned phases for `.STX` copy-protection emulation
+(spec §17), semantics anchored against Hatari's `src/floppies/stx.c`
+(`STX_BuildTrack`, `FDC_ReadTrack_STX`, `FDC_ReadAddress_STX`).
+Phase 3 (variable-bit-rate timing records) remains open.
+
+- **Raw MFM track images** (track flags `0x40`, optional sync word
+  `0x80`): the track record carries a size word (plus a sync-position
+  word when `0x80`) followed by the raw track bytes; sector data follows
+  the image and descriptor `DataOffset`s are relative to the end of the
+  image (Hatari `pSectorsImageData`). Image-only tracks (sector count 0)
+  are accepted; a track with sectors and no descriptor block stays a
+  simple track and ignores the image flags (Hatari `STX_BuildTrack`).
+  Images are validated to fit their record; image bytes are copied into
+  a per-drive blob with a per-track index (`StxTrackInfo`: offset, size,
+  sync position, header `MFMSize`, simple flag) — host state rebuilt
+  from `img_name` on load, **no save-state format change**.
+- **READ TRACK (`0xE0`)**: waits for the index pulse, then streams the
+  whole track via DMA at 32 us/byte. With a raw image, the image bytes
+  are streamed exactly; without one, a standard-layout track is
+  synthesized (Hatari `FDC_ReadTrack_STX`): GAP1 60×`4E`, then per
+  sector GAP2 12×`00` + `A1 A1 A1 FE` + mastered ID field + stored ID
+  CRC + GAP3a 22×`4E` + GAP3b 12×`00` + `A1 A1 A1 FB` + sector data +
+  computed data CRC + GAP4 40×`4E`, padded with `4E` to the track size
+  (raw image size, else header `MFMSize` — bits for simple tracks —
+  else 6268). Sectors that would not fit are skipped (Hatari guard).
+- **READ ADDRESS (`0xC0`)**: streams the 6 ID-field bytes (track, head,
+  sector, size, CRC hi/lo) of the next ID field to rotate under the
+  head (uniform sector model, consistent with `fdc_rot_latency`).
+  Mastered ID fields come from the sector descriptor — which may
+  deliberately disagree with the physical location; descriptor-less
+  images get physical values with a computed CRC. An ID field with both
+  RNF and CRC set reports the CRC error status bit (Hatari).
+- **CRC-16/CCITT-FALSE** (poly `0x1021`, preset `0xFFFF`, MSB-first) for
+  synthesized ID/data CRCs — the MFM CRC the WD1772 generates over
+  address marks + data; verified against the standard check vector
+  (`"123456789"` → `0x29B1`).
+- **Metadata**: `StxSectorMeta` gains the mastered ID fields, bit
+  position and an `id_valid` flag; the meta array is now allocated
+  whenever the image has any descriptor block (not only when protection
+  flags are used), so READ ADDRESS returns mastered IDs whenever the
+  file carries them. Pascal init uses `FillChar` (GetMem is not calloc).
+- **Known deviations** (documented): a save state taken mid-READ-ADDRESS
+  resumes with the next sector approximated from the current rotational
+  position (`dma_next_sector` is host state); synthesized tracks use the
+  uniform sector model rather than descriptor bit positions; WRITE TRACK
+  (`0xF0`) remains a stub (images are read-only); sectors absent from
+  the image still read as zero-filled success.
+
+**Verification**: `tests/test_fdc.c` gains `test_stx_rawtrack()` — a
+4-record image (raw image, image+sync word, no image with `MFMSize=700`,
+image-only track) checking geometry and the raw index, sector reads with
+data after the image, READ TRACK streaming each raw image byte-exactly
+(with sentinels proving exact lengths), the synthesized track layout
+byte-by-byte (gaps, address marks, mastered ID + stored CRC, data,
+computed data CRC, padding), READ ADDRESS mastered ID bytes and the
+RNF+CRC status rule, the computed-CRC path on a descriptor-less track,
+state round-trip (index rebuilt on load), eject cleanup, and rejection
+of an image whose size word exceeds its record. Pascal mirrored in
+`pascal/tests/test_fdc.pas`. Full `make test`: 12/12 suites pass, zero
+warnings, `build/emutos.img` md5 unchanged; `make -C pascal
+integration-pass` fully green under fpc 3.2.2; C/Pascal toolchain
+parity byte-identical.
