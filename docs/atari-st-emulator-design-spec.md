@@ -309,17 +309,19 @@ master). M7 added (headless scope, DEVLOG §15): `--config FILE`
 configuration with defaults < file < CLI precedence, `--realtime`/
 `--warp` frame pacing with dynamic cycle budget, `--scale N` integer
 PPM upscale, and runtime floppy insert/eject via `fdc_eject_image()` +
-debugger REPL disk commands. The M5 RS-232 gap is closed (DEVLOG §17):
+debugger REPL disk commands. The M5 RS-232 gap is closed (DEVLOG §17/§18):
 the MFP USART is implemented with a host serial bridge (`--serial-tx`/
 `--serial-rx`/`--serial-loopback`, debugger `serial` commands) and
-save-state format v2 carries the USART state (v1 files still load).
-EmuTOS 1.3 boots to a byte-identical AES
-desktop on both the C
-and Pascal implementations. Remaining open: the windowed/fullscreen GUI
-frontend with host audio (spec §13, needs a display toolkit decision),
-`.STX` copy protection (§17; precise FDC timing delivered — DEVLOG §20),
-high-res mono 71 Hz output path, and the TOS 1.00–1.06 ROM matrix (ROMs
-unavailable).
+baud-accurate clocking (chars shift bit by bit from timer D expiries at
+the programmed rate); save-state format v3 carries the USART state (v1/v2
+files still load). High-res mono 71 Hz output is delivered (DEVLOG §19:
+`--mono`, GPIP7 mono detect, 224 cycles/line x 501 lines, 640x400 1bpp),
+and precise WD1772 FDC timing with it (DEVLOG §20: 32 us/byte DRQ, 300 RPM
+rotational latency, seek/step and head-settle delays). EmuTOS 1.3 boots to
+a byte-identical AES desktop on both the C and Pascal implementations.
+Remaining open: the windowed/fullscreen GUI frontend with host audio
+(spec §13, needs a display toolkit decision), `.STX` copy protection
+(§17), and the TOS 1.00–1.06 ROM matrix (ROMs unavailable).
 
 ## Appendix A: Clock frequencies (PAL)
 
