@@ -42,7 +42,9 @@ static void test_config_file(void) {
         "scale=3\n"
         "debug=on\n"
         "load=0x1000\n"
-        "  cycles = 5000  \n");
+        "  cycles = 5000  \n"
+        "crt=yes\n"
+        "keymap=keys.map\n");
     hconfig_defaults(&c);
     CHECK(hconfig_load_file(&c, path) == 0);
     CHECK(c.pal == 0);
@@ -55,6 +57,8 @@ static void test_config_file(void) {
     CHECK(c.debug == 1);
     CHECK(c.load_addr == 0x1000);
     CHECK(c.cycles == 5000);
+    CHECK(c.crt == 1);
+    CHECK(!strcmp(c.keymap, "keys.map"));
     remove(path);
 }
 
@@ -123,6 +127,20 @@ static void test_cli_precedence(void) {
     hconfig_defaults(&c);
     CHECK(hconfig_parse_args(&c, 3, argv7) == 0);
     CHECK(c.realtime == 0);       /* last one wins */
+
+    /* frontend extras: --crt / --keymap (SDL2 frontend options, parsed
+       by the shared host config) */
+    {
+        char *argv8[] = { "prog", "--crt", "--keymap", "keys.map" };
+        char *argv9[] = { "prog", "--keymap" };
+        hconfig_defaults(&c);
+        CHECK(c.crt == 0 && c.keymap[0] == 0);
+        CHECK(hconfig_parse_args(&c, 4, argv8) == 0);
+        CHECK(c.crt == 1);
+        CHECK(!strcmp(c.keymap, "keys.map"));
+        hconfig_defaults(&c);
+        CHECK(hconfig_parse_args(&c, 2, argv9) == -1);   /* missing value */
+    }
     remove(path);
 }
 

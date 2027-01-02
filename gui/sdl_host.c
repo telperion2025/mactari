@@ -13,8 +13,10 @@
  *   ./build/st-emu-sdl --rom build/emutos.img --gui --frames 120 --ppm out.ppm
  */
 #include "sdl_host.h"
+#include "keymap.h"
 #include <SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SDL_AUDIO_RATE   48000
@@ -38,98 +40,17 @@ typedef struct SdlHost {
     SDL_Texture *tex;
     SdlAudio audio;
     int fullscreen;
+    SDL_GameController *pad;
+    SDL_JoystickID pad_id;
+    int joy_mask;      /* IKBD joystick 0: bit0 up, 1 down, 2 left, 3 right */
+    int joy_buttons;   /* nonzero = fire (reported as bit 7) */
+    uint8_t *crt_buf;  /* CRT-filtered framebuffer (--crt), else NULL */
+    uint16_t crt_row[FB_HEIGHT];  /* vignette row factors, 8.8 fixed */
+    uint16_t crt_col[FB_WIDTH];   /* vignette column factors, 8.8 fixed */
 } SdlHost;
 
 static SdlHost *g_host;
 static void (*g_prev_audio)(Machine *, const int16_t *, int);
-
-/* ---- SDL scancode -> Atari ST scancode (IKBD make code; the IKBD
- * layer adds 0x80 for break).  Anchors verified against EmuTOS
- * bios/ikbd.c and Hatari src/keymap.c; the typing cluster matches the
- * repo's ikbd_key() convention (0x1E='A', 0x20='D', 0x30='B').
- * Unmapped keys return 0 and are dropped. */
-static uint8_t st_scancode(SDL_Scancode sc) {
-    switch (sc) {
-    case SDL_SCANCODE_ESCAPE: return 0x01;
-    case SDL_SCANCODE_1: return 0x02;
-    case SDL_SCANCODE_2: return 0x03;
-    case SDL_SCANCODE_3: return 0x04;
-    case SDL_SCANCODE_4: return 0x05;
-    case SDL_SCANCODE_5: return 0x06;
-    case SDL_SCANCODE_6: return 0x07;
-    case SDL_SCANCODE_7: return 0x08;
-    case SDL_SCANCODE_8: return 0x09;
-    case SDL_SCANCODE_9: return 0x0A;
-    case SDL_SCANCODE_0: return 0x0B;
-    case SDL_SCANCODE_MINUS: return 0x0C;
-    case SDL_SCANCODE_EQUALS: return 0x0D;
-    case SDL_SCANCODE_BACKSPACE: return 0x0E;
-    case SDL_SCANCODE_TAB: return 0x0F;
-    case SDL_SCANCODE_Q: return 0x10;
-    case SDL_SCANCODE_W: return 0x11;
-    case SDL_SCANCODE_E: return 0x12;
-    case SDL_SCANCODE_R: return 0x13;
-    case SDL_SCANCODE_T: return 0x14;
-    case SDL_SCANCODE_Y: return 0x15;
-    case SDL_SCANCODE_U: return 0x16;
-    case SDL_SCANCODE_I: return 0x17;
-    case SDL_SCANCODE_O: return 0x18;
-    case SDL_SCANCODE_P: return 0x19;
-    case SDL_SCANCODE_LEFTBRACKET: return 0x1A;
-    case SDL_SCANCODE_RIGHTBRACKET: return 0x1B;
-    case SDL_SCANCODE_RETURN: return 0x1C;
-    case SDL_SCANCODE_LCTRL: return 0x1D;
-    case SDL_SCANCODE_RCTRL: return 0x1D;
-    case SDL_SCANCODE_A: return 0x1E;
-    case SDL_SCANCODE_S: return 0x1F;
-    case SDL_SCANCODE_D: return 0x20;
-    case SDL_SCANCODE_F: return 0x21;
-    case SDL_SCANCODE_G: return 0x22;
-    case SDL_SCANCODE_H: return 0x23;
-    case SDL_SCANCODE_J: return 0x24;
-    case SDL_SCANCODE_K: return 0x25;
-    case SDL_SCANCODE_L: return 0x26;
-    case SDL_SCANCODE_SEMICOLON: return 0x27;
-    case SDL_SCANCODE_APOSTROPHE: return 0x28;
-    case SDL_SCANCODE_GRAVE: return 0x29;
-    case SDL_SCANCODE_LSHIFT: return 0x2A;
-    case SDL_SCANCODE_BACKSLASH: return 0x2B;
-    case SDL_SCANCODE_Z: return 0x2C;
-    case SDL_SCANCODE_X: return 0x2D;
-    case SDL_SCANCODE_C: return 0x2E;
-    case SDL_SCANCODE_V: return 0x2F;
-    case SDL_SCANCODE_B: return 0x30;
-    case SDL_SCANCODE_N: return 0x31;
-    case SDL_SCANCODE_M: return 0x32;
-    case SDL_SCANCODE_COMMA: return 0x33;
-    case SDL_SCANCODE_PERIOD: return 0x34;
-    case SDL_SCANCODE_SLASH: return 0x35;
-    case SDL_SCANCODE_RSHIFT: return 0x36;
-    case SDL_SCANCODE_LALT: return 0x38;
-    case SDL_SCANCODE_RALT: return 0x38;
-    case SDL_SCANCODE_SPACE: return 0x39;
-    case SDL_SCANCODE_CAPSLOCK: return 0x3A;
-    case SDL_SCANCODE_F1: return 0x3B;
-    case SDL_SCANCODE_F2: return 0x3C;
-    case SDL_SCANCODE_F3: return 0x3D;
-    case SDL_SCANCODE_F4: return 0x3E;
-    case SDL_SCANCODE_F5: return 0x3F;
-    case SDL_SCANCODE_F6: return 0x40;
-    case SDL_SCANCODE_F7: return 0x41;
-    case SDL_SCANCODE_F8: return 0x42;
-    case SDL_SCANCODE_F9: return 0x43;
-    case SDL_SCANCODE_F10: return 0x44;
-    case SDL_SCANCODE_HOME: return 0x47;
-    case SDL_SCANCODE_UP: return 0x48;
-    case SDL_SCANCODE_LEFT: return 0x4B;
-    case SDL_SCANCODE_RIGHT: return 0x4D;
-    case SDL_SCANCODE_DOWN: return 0x50;
-    case SDL_SCANCODE_INSERT: return 0x52;
-    case SDL_SCANCODE_DELETE: return 0x53;
-    case SDL_SCANCODE_END: return 0x61;
-    default: return 0;
-    }
-}
 
 /* ---- audio: box-decimate PSG-clock samples to the device rate ---- */
 static void audio_feed(SdlAudio *a, const int16_t *buf, int n) {
@@ -160,6 +81,68 @@ static void on_audio_samples(Machine *m, const int16_t *buf, int n) {
     if (g_prev_audio) g_prev_audio(m, buf, n);   /* e.g. --audio FILE */
 }
 
+/* ---- gamepad: SDL GameController -> IKBD joystick 0 ----
+ * Left stick and dpad drive the direction bits (ikbd.h: bit0 up,
+ * bit1 down, bit2 left, bit3 right); the A button is fire. */
+#define PAD_AXIS_THRESHOLD 8000   /* of 32767 */
+
+static void pad_apply(SdlHost *h) {
+    ikbd_joystick(h->m, 0, h->joy_mask, h->joy_buttons);
+}
+
+static void pad_open(SdlHost *h, int device_index) {
+    if (h->pad || !SDL_IsGameController(device_index)) return;
+    h->pad = SDL_GameControllerOpen(device_index);
+    if (!h->pad) return;
+    h->pad_id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(h->pad));
+    fprintf(stderr, "gamepad: '%s' -> joystick 0 (left stick/dpad, A = fire)\n",
+            SDL_GameControllerName(h->pad));
+}
+
+static void pad_open_first(SdlHost *h) {
+    int i, n = SDL_NumJoysticks();
+    for (i = 0; i < n; i++)
+        if (SDL_IsGameController(i)) { pad_open(h, i); break; }
+    if (!h->pad)
+        fprintf(stderr, "gamepad: no controller found\n");
+}
+
+static void pad_axis(SdlHost *h, int axis, int value) {
+    int mask = h->joy_mask;
+    if (axis == 0) {         /* left stick X */
+        mask &= ~0x0C;
+        if (value < -PAD_AXIS_THRESHOLD) mask |= 0x04;
+        else if (value > PAD_AXIS_THRESHOLD) mask |= 0x08;
+    } else if (axis == 1) {  /* left stick Y */
+        mask &= ~0x03;
+        if (value < -PAD_AXIS_THRESHOLD) mask |= 0x01;
+        else if (value > PAD_AXIS_THRESHOLD) mask |= 0x02;
+    } else return;
+    if (mask != h->joy_mask) { h->joy_mask = mask; pad_apply(h); }
+}
+
+static void pad_button(SdlHost *h, int button, int pressed) {
+    int mask = h->joy_mask, buttons = h->joy_buttons;
+    switch (button) {
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:
+        if (pressed) mask |= 0x01; else mask &= ~0x01; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+        if (pressed) mask |= 0x02; else mask &= ~0x02; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+        if (pressed) mask |= 0x04; else mask &= ~0x04; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+        if (pressed) mask |= 0x08; else mask &= ~0x08; break;
+    case SDL_CONTROLLER_BUTTON_A:
+        buttons = pressed ? 1 : 0; break;
+    default: return;
+    }
+    if (mask != h->joy_mask || buttons != h->joy_buttons) {
+        h->joy_mask = mask;
+        h->joy_buttons = buttons;
+        pad_apply(h);
+    }
+}
+
 /* ---- input ---- */
 static void toggle_fullscreen(SdlHost *h) {
     h->fullscreen = !h->fullscreen;
@@ -185,12 +168,35 @@ static int poll_events(SdlHost *h) {
                 if (pressed) toggle_fullscreen(h);
                 break;
             }
-            code = st_scancode(sc);
+            code = keymap_lookup(sc);
             if (code) ikbd_key(h->m, code, pressed);
             break;
         }
         case SDL_MOUSEMOTION:
             ikbd_mouse_move(h->m, e.motion.xrel, e.motion.yrel);
+            break;
+        case SDL_CONTROLLERAXISMOTION:
+            if (h->pad && e.caxis.which == h->pad_id)
+                pad_axis(h, e.caxis.axis, e.caxis.value);
+            break;
+        case SDL_CONTROLLERBUTTONDOWN:
+        case SDL_CONTROLLERBUTTONUP:
+            if (h->pad && e.cbutton.which == h->pad_id)
+                pad_button(h, e.cbutton.button,
+                           e.type == SDL_CONTROLLERBUTTONDOWN);
+            break;
+        case SDL_CONTROLLERDEVICEADDED:
+            pad_open(h, e.cdevice.which);
+            break;
+        case SDL_CONTROLLERDEVICEREMOVED:
+            if (h->pad && e.cdevice.which == h->pad_id) {
+                SDL_GameControllerClose(h->pad);
+                h->pad = NULL;
+                h->joy_mask = 0;
+                h->joy_buttons = 0;
+                pad_apply(h);
+                fprintf(stderr, "gamepad: disconnected\n");
+            }
             break;
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP: {
@@ -209,9 +215,58 @@ static int poll_events(SdlHost *h) {
     return 0;
 }
 
+/* ---- CRT filter (--crt, default off) ----
+ * Software post-process over the RGBA framebuffer: scanlines (odd
+ * rows darkened), an aperture-grille triple (every 3rd column
+ * darkened) and a separable quadratic vignette.  Integer 8.8 fixed
+ * point factors, precomputed per row/column at init; the default
+ * (filter off) presentation path is untouched. */
+static void crt_init(SdlHost *h) {
+    int x, y;
+    h->crt_buf = malloc((size_t)FB_WIDTH * FB_HEIGHT * 4);
+    if (!h->crt_buf) {
+        fprintf(stderr, "crt: out of memory - filter disabled\n");
+        return;
+    }
+    for (y = 0; y < FB_HEIGHT; y++) {
+        int dy = y - FB_HEIGHT / 2;
+        h->crt_row[y] = (uint16_t)(256 - (dy * dy >> 12));
+    }
+    for (x = 0; x < FB_WIDTH; x++) {
+        int dx = x - FB_WIDTH / 2;
+        h->crt_col[x] = (uint16_t)(256 - (dx * dx >> 11));
+    }
+    fprintf(stderr, "crt: scanlines + aperture grille + vignette enabled\n");
+}
+
+static void crt_apply(SdlHost *h) {
+    const uint8_t *fb = h->m->shifter.fb;
+    uint8_t *out = h->crt_buf;
+    int x, y;
+    for (y = 0; y < FB_HEIGHT; y++) {
+        uint32_t rowf = h->crt_row[y];
+        if (y & 1) rowf = (rowf * 158) >> 8;      /* scanline: x0.62 */
+        for (x = 0; x < FB_WIDTH; x++) {
+            uint32_t f = (rowf * h->crt_col[x]) >> 8;
+            const uint8_t *px = fb + ((size_t)y * FB_WIDTH + x) * 4;
+            uint8_t *o = out + ((size_t)y * FB_WIDTH + x) * 4;
+            if (x % 3 == 2) f = (f * 217) >> 8;   /* grille: x0.85 */
+            o[0] = (uint8_t)((px[0] * f) >> 8);
+            o[1] = (uint8_t)((px[1] * f) >> 8);
+            o[2] = (uint8_t)((px[2] * f) >> 8);
+            o[3] = px[3];
+        }
+    }
+}
+
 static void present(SdlHost *h) {
     /* fb bytes are R,G,B,A in memory -> ABGR8888 word on little-endian */
-    SDL_UpdateTexture(h->tex, NULL, h->m->shifter.fb, FB_WIDTH * 4);
+    if (h->crt_buf) {
+        crt_apply(h);
+        SDL_UpdateTexture(h->tex, NULL, h->crt_buf, FB_WIDTH * 4);
+    } else {
+        SDL_UpdateTexture(h->tex, NULL, h->m->shifter.fb, FB_WIDTH * 4);
+    }
     SDL_RenderClear(h->ren);
     SDL_RenderCopy(h->ren, h->tex, NULL, NULL);
     SDL_RenderPresent(h->ren);
@@ -230,7 +285,14 @@ int sdl_run(Machine *m, const HostConfig *cfg) {
     h.cfg = cfg;
     g_host = &h;
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
+    keymap_init();
+    if (cfg->keymap[0])
+        keymap_load(cfg->keymap);   /* failure keeps the built-in defaults */
+    pad_open_first(&h);
+    if (cfg->crt) crt_init(&h);
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS |
+                 SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         g_host = NULL;
         return -1;
@@ -310,6 +372,8 @@ int sdl_run(Machine *m, const HostConfig *cfg) {
         m->audio_samples = g_prev_audio;
         g_prev_audio = NULL;
     }
+    if (h.pad) SDL_GameControllerClose(h.pad);
+    free(h.crt_buf);
     SDL_DestroyTexture(h.tex);
     SDL_DestroyRenderer(h.ren);
     SDL_DestroyWindow(h.win);

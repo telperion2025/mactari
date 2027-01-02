@@ -32,6 +32,8 @@ typedef struct HostConfig {
     int      serial_loopback;           /* 1 = ST tx bytes loop back into its rx */
     int      debug;
     int      gui;                   /* 1 = SDL2 windowed frontend (make gui) */
+    int      crt;                   /* 1 = CRT filter in the SDL2 frontend (default off) */
+    char     keymap[HOST_PATH_MAX]; /* SDL2 frontend: keymap override file ("" = built-in) */
     int      frames_set;            /* 1 if frames was given explicitly */
     int      realtime_set;         /* 1 if realtime/warp was given explicitly */
     int      realtime;              /* 1 = paced to video rate, 0 = warp */
