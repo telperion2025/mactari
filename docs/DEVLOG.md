@@ -742,3 +742,52 @@ of 60 frames takes 1.26 s wall (~50 Hz target); `--gui --audio FILE`
 raw dump byte-identical to headless; headless binary rejects `--gui`
 with the rebuild hint. Interactive input/fullscreen not exercisable
 headless.
+
+## 23. STX copy protection, phase 1 — sector status bits + fuzzy bytes (C + Pascal)
+
+First of three planned phases for `.STX` copy-protection emulation
+(spec §17), semantics anchored against Hatari's native STX implementation
+(`src/floppies/stx.c`). Phase 1 covers per-sector descriptor flags on
+sector reads; phase 2 (raw MFM track images + READ TRACK/READ ADDRESS)
+and phase 3 (variable-bit-rate timing records) remain open.
+
+- **Descriptor flags** (sector status on read completion, WD1772 status
+  register bits): `0x10` RNF (record not found — status bit 4, IRQ, and
+  **no DMA write**: the sector carries no data and its ID fields may be
+  garbage, e.g. size code 0xB7 on Maupiti Island; size/offset validation
+  is skipped for RNF), `0x08` CRC error (bit 3, data still lands),
+  `0x20` deleted data mark (bit 5, data lands). A new command clears the
+  previous error bits. `0x01` (timing) and raw-track `0x40` tracks are
+  still rejected with a clear error (phases 3/2).
+- **Fuzzy bytes** (`0x80`): the track's fuzzy mask record (mask bytes
+  between the descriptors and the data area, 512 bytes consumed per fuzzy
+  non-RNF sector in descriptor order) is copied into a per-drive blob at
+  open; each fuzzy byte read returns `(byte & mask) | (rand & ~mask)` —
+  mask bit 1 = stable, 0 = randomized. The random source is a
+  deterministic hash of the cycle count and byte position (not libc
+  `rand()`), so runs stay reproducible and save-state compatible; two
+  reads of the same sector at different times differ exactly in the
+  unmasked bits.
+- **Validation**: the mask record must fit inside its track record
+  (garbage `fuzzyCount` rejected); total mask bytes present must cover
+  what the fuzzy sectors consume; simple tracks (flags bit 0 clear)
+  ignore the fuzzy field entirely, matching Hatari.
+- **Metadata lifetime**: per-drive `stx_meta[]` (one `StxSectorMeta`
+  {flags, fuzzy_off} per geometry sector) + `stx_fuzzy[]` blob are host
+  state rebuilt from `img_name` on state load — **no serialized format
+  change** (state stays v3, C/Pascal byte-identical). Eject/close/load
+  free them via the new public `fdc_unload_image()`.
+- **Known deviations** (intentional): sectors absent from the image still
+  read as zero-filled success rather than RNF; STX stays read-only (no
+  write save-buffer); multi-sector reads complete after one sector
+  (pre-existing model).
+
+**Verification**: `tests/test_fdc.c` gains `test_stx_protection()` — a
+hand-built 9-sector protected track (plain, RNF with garbage size code,
+CRC, deleted, two fuzzy sectors with complementary nibble masks) checking
+status bits, the RNF no-DMA-write sentinel, fuzzy stable/varying nibbles
+across two reads, mask-pointer advance between fuzzy sectors, state
+round-trip (metadata rebuilt on load), eject freeing metadata, rejection
+of an out-of-record fuzzy mask, and simple-track fuzzy-field ignore.
+Pascal mirrored in `pascal/tests/test_fdc.pas`. Full `make test`: 12/12
+suites pass, zero warnings, `build/emutos.img` md5 unchanged.
