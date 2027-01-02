@@ -366,6 +366,13 @@ begin
     f^.stx_timing[drive] := nil;
   end;
   f^.stx_timing_size[drive] := 0;
+  if f^.wt_buf[drive] <> nil then
+  begin
+    FreeMem(f^.wt_buf[drive]);
+    f^.wt_buf[drive] := nil;
+  end;
+  f^.wt_size[drive] := 0;
+  f^.wt_valid[drive] := 0;
   f^.dma_next_sector := 0;
   f^.present[drive] := 0;
   f^.img_readonly[drive] := 0;
@@ -725,6 +732,10 @@ begin
     begin
       ti^.mfm_size := Word(mfm_size);
       if simple then ti^.is_simple := 1 else ti^.is_simple := 0;
+      ti^.has_descr := 0;
+      if (not simple) and (sector_count > 0) and
+         ((flags and STX_TRACK_SECTORS) <> 0) then
+        ti^.has_descr := 1;
     end;
     if not simple then
     begin
@@ -1138,9 +1149,17 @@ var
   f: PFdc;
   ti: PStxTrackInfo;
   sz: LongWord;
+  d: Integer;
 begin
   f := @m^.fdc;
-  ti := stx_raw_find(f, f^.cur_drive, f^.track, f^.cur_side);
+  d := f^.cur_drive;
+  if (f^.wt_valid[d] <> 0) and (f^.wt_track[d] = f^.track) and
+     (f^.wt_side[d] = f^.cur_side) and (f^.wt_size[d] <> 0) then
+  begin
+    Result := f^.wt_size[d]; { written track takes precedence }
+    Exit;
+  end;
+  ti := stx_raw_find(f, d, f^.track, f^.cur_side);
   if (ti <> nil) and (ti^.raw_off <> STX_RAW_NONE) and (ti^.raw_size <> 0) then
   begin
     Result := LongWord(ti^.raw_size);
@@ -1176,12 +1195,21 @@ var
   b: Byte;
   n: Integer;
   crc: Word;
+  d: Integer;
+  m2: PStxSectorMeta;
 begin
   f := @m^.fdc;
   ti := stx_raw_find(f, f^.cur_drive, f^.track, f^.cur_side);
   total := fdc_track_size(m);
   if f^.geom_spt[f^.cur_drive] <> 0 then spt := f^.geom_spt[f^.cur_drive]
   else spt := ST_SPT;
+  d := f^.cur_drive;
+  if (f^.wt_valid[d] <> 0) and (f^.wt_track[d] = f^.track) and
+     (f^.wt_side[d] = f^.cur_side) and (pos < f^.wt_size[d]) then
+  begin
+    Result := f^.wt_buf[d][pos]; { written track takes precedence }
+    Exit;
+  end;
   if (ti <> nil) and (ti^.raw_off <> STX_RAW_NONE) and (pos < LongWord(ti^.raw_size)) then
   begin
     Result := f^.stx_track_blob[f^.cur_drive][ti^.raw_off + pos];
@@ -1196,6 +1224,13 @@ begin
   for s := 1 to spt do
   begin
     off := (Int64(f^.track) * f^.geom_heads[f^.cur_drive] + f^.cur_side) * spt + (s - 1);
+    if (ti <> nil) and (ti^.has_descr <> 0) then
+    begin
+      { synthesize only sectors that actually have a descriptor
+        (Hatari iterates the track's real sectors) }
+      m2 := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, s);
+      if (m2 = nil) or (m2^.id_valid = 0) then Continue;
+    end;
     if p + 614 >= total then Break; { sector would not fit: pad (Hatari) }
     if pos < p + FDC_GAP2 then begin Result := $00; Exit; end;
     Inc(p, FDC_GAP2);
@@ -1338,6 +1373,52 @@ begin
   Result := cpu;
 end;
 
+procedure fdc_do_write_track(m: PMachine);
+var
+  f: PFdc;
+  rev, pos, lat: QWord;
+  size: LongWord;
+  d: Integer;
+begin
+  f := @m^.fdc;
+  d := f^.cur_drive;
+  if f^.present[d] = 0 then
+  begin
+    f^.status := f^.status or $04;
+    fdc_complete_cmd(m);
+    Exit;
+  end;
+  if f^.stx_raw[d] = nil then
+  begin
+    { ST/MSA: write track not supported (Hatari FDC_WriteTrack_ST
+      returns lost-data) }
+    f^.status := f^.status or $04;
+    fdc_complete_cmd(m);
+    Exit;
+  end;
+  size := fdc_track_size(m);
+  if f^.wt_buf[d] <> nil then
+  begin
+    FreeMem(f^.wt_buf[d]);
+    f^.wt_buf[d] := nil;
+  end;
+  if size > 0 then GetMem(f^.wt_buf[d], size)
+  else GetMem(f^.wt_buf[d], 1);
+  f^.wt_size[d] := size;
+  f^.wt_track[d] := f^.track;
+  f^.wt_side[d] := f^.cur_side;
+  f^.wt_valid[d] := 0; { valid only once the transfer completes }
+  { type III: wait for the index pulse, then stream the whole track }
+  rev := fdc_rev_cycles(m);
+  pos := m^.cycles mod rev;
+  lat := (rev - pos) mod rev;
+  f^.sector_bytes_left := Integer(size);
+  f^.dma_active := 1;
+  f^.drq := 1;
+  f^.dma_dir := 1; { memory -> FDC }
+  f^.byte_cycle := m^.cycles + lat;
+end;
+
 procedure fdc_do_read_track(m: PMachine);
 var
   f: PFdc;
@@ -1367,6 +1448,8 @@ var
   rev, slot, pos, lat: QWord;
   spt, next: Integer;
   meta: PStxSectorMeta;
+  ti: PStxTrackInfo;
+  guard: Integer;
 begin
   f := @m^.fdc;
   if f^.present[f^.cur_drive] = 0 then
@@ -1384,6 +1467,21 @@ begin
   pos := m^.cycles mod rev;
   next := Integer(pos div slot) + 1;
   if next > spt then next := 1;
+  { descriptor tracks: the next ID field is the next sector that actually
+    has a descriptor (absent sectors are skipped) }
+  ti := stx_raw_find(f, f^.cur_drive, f^.track, f^.cur_side);
+  if (ti <> nil) and (ti^.has_descr <> 0) then
+  begin
+    guard := 0;
+    while guard < spt do
+    begin
+      Inc(guard);
+      meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, next);
+      if (meta <> nil) and (meta^.id_valid <> 0) then Break;
+      Inc(next);
+      if next > spt then next := 1;
+    end;
+  end;
   f^.dma_next_sector := next;
   lat := (QWord(next - 1) * slot + rev - pos) mod rev;
   { Hatari: an ID field with both RNF and CRC set reports a CRC error }
@@ -1402,6 +1500,7 @@ procedure fdc_do_read_sector(m: PMachine);
 var
   f: PFdc;
   meta: PStxSectorMeta;
+  ti: PStxTrackInfo;
 begin
   f := @m^.fdc;
   if f^.present[f^.cur_drive] = 0 then
@@ -1414,6 +1513,17 @@ begin
   if (meta <> nil) and ((meta^.flags and STX_SECTOR_RNF) <> 0) then
   begin
     { record not found: no data transfer, status bit 4 + IRQ }
+    f^.status := Byte(f^.status or STX_SECTOR_RNF);
+    fdc_complete_cmd(m);
+    Exit;
+  end;
+  ti := stx_raw_find(f, f^.cur_drive, f^.track, f^.cur_side);
+  if (ti <> nil) and (ti^.has_descr <> 0) and
+     ((meta = nil) or (meta^.id_valid = 0)) then
+  begin
+    { descriptor tracks: a sector with no descriptor is absent from the
+      image -> RNF (Hatari STX_FindSector fails). Simple tracks and
+      non-STX images keep the zero-fill behavior. }
     f^.status := Byte(f^.status or STX_SECTOR_RNF);
     fdc_complete_cmd(m);
     Exit;
@@ -1555,7 +1665,10 @@ begin
       fdc_do_read_track(m);
       f^.pending_cmd := 1;
     end;
-    $F0: fdc_complete_cmd(m); { write track (stub: images are read-only) }
+    $F0: begin { write track }
+      fdc_do_write_track(m);
+      f^.pending_cmd := 1;
+    end;
   else
     fdc_complete_cmd(m);
   end;
@@ -1716,6 +1829,8 @@ var
   meta: PStxSectorMeta;
   mask: Byte;
   i: Integer;
+  d: Integer;
+  idx: LongWord;
 begin
   f := @m^.fdc;
   if (f^.dma_active <> 0) and (m^.cycles >= f^.byte_cycle) then
@@ -1758,7 +1873,15 @@ begin
     else
     begin
       b := bus_read8(m, f^.dma_addr and $FFFFFF);
-      if f^.present[f^.cur_drive] <> 0 then
+      if (f^.cmd and $F0) = $F0 then
+      begin
+        { write track: store into the save buffer }
+        d := f^.cur_drive;
+        idx := f^.wt_size[d] - LongWord(f^.sector_bytes_left);
+        if (f^.wt_buf[d] <> nil) and (idx < f^.wt_size[d]) then
+          f^.wt_buf[d][idx] := b;
+      end
+      else if f^.present[f^.cur_drive] <> 0 then
       begin
         pos := FilePos(f^.img[f^.cur_drive]);
         Seek(f^.img[f^.cur_drive],
@@ -1775,6 +1898,7 @@ begin
       f^.drq := 0;
       if f^.sector_count > 0 then Dec(f^.sector_count);
       if (f^.cmd and $C0) = $80 then Inc(f^.sector); { type II only }
+      if (f^.cmd and $F0) = $F0 then f^.wt_valid[f^.cur_drive] := 1;
       fdc_complete_cmd(m);
       f^.pending_cmd := 0;
     end;

@@ -47,6 +47,8 @@ typedef struct StxTrackInfo {
     uint16_t sync_pos;  /* sync word position (STX_TRACK_IMAGE_SYNC), else 0 */
     uint16_t mfm_size;  /* track header MFMSize (bits for simple tracks) */
     uint8_t  is_simple; /* track record without a descriptor block */
+    uint8_t  has_descr; /* track carries a sector descriptor block: sectors
+                          without a descriptor are absent -> RNF on reads */
 } StxTrackInfo;
 
 typedef struct Fdc {
@@ -102,6 +104,13 @@ typedef struct Fdc {
     uint16_t      *stx_timing[2];     /* per-16-byte-block timing tables (host endian) */
     uint32_t       stx_timing_size[2];/* in words */
     int            dma_next_sector;   /* READ ADDRESS: ID field being streamed */
+    /* WRITE TRACK save buffer (host state, Hatari STX save-track semantics:
+     * written raw track bytes, served back by READ TRACK; NOT serialized) */
+    uint8_t       *wt_buf[2];
+    uint32_t       wt_size[2];
+    int            wt_track[2];
+    int            wt_side[2];
+    int            wt_valid[2];
 } Fdc;
 
 #define ST_SECTOR_SIZE 512
