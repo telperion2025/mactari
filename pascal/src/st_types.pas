@@ -104,6 +104,16 @@ const
 
   IKBD_BUF = 64;
 
+  { STX (Pasti) sector descriptor flags — bits 3/4/5 map directly onto
+    WD1772 status register bits (CRC error / record not found / deleted
+    data mark); bits 0 and 7 are format-only (timing record, fuzzy). }
+  STX_SECTOR_TIMING  = $01;
+  STX_SECTOR_CRC     = $08;
+  STX_SECTOR_RNF     = $10;
+  STX_SECTOR_DELETED = $20;
+  STX_SECTOR_FUZZY   = $80;
+  STX_NO_FUZZY       = $FFFFFFFF;
+
 type
   PMachine = ^Machine;
 
@@ -223,6 +233,14 @@ type
     done_pulse: Integer;                { deferred GPIP3 done interrupt }
   end;
 
+  { Per-sector protection metadata for STX images (host state: rebuilt
+    from img_name on state load, NOT serialized — no format change). }
+  PStxSectorMeta = ^StxSectorMeta;
+  StxSectorMeta = record
+    flags: Byte;          { STX_SECTOR_* bits }
+    fuzzy_off: LongWord;  { offset into Fdc.stx_fuzzy[], or STX_NO_FUZZY }
+  end;
+
   Fdc = record
     cmd, status, track, sector, data: Byte;
     cmd_sel: Integer;
@@ -258,6 +276,12 @@ type
     pending_cmd: Integer;
     sector_bytes_left: Integer;
     byte_cycle: QWord;
+    { STX protection metadata per drive (nil for plain images);
+      indexed ((cyl*geom_heads + side)*geom_spt + sector-1) }
+    stx_meta: array[0..1] of PStxSectorMeta;
+    stx_meta_count: array[0..1] of LongWord;
+    stx_fuzzy: array[0..1] of PByte;      { fuzzy mask blob }
+    stx_fuzzy_size: array[0..1] of LongWord;
   end;
 
   TEvent = record

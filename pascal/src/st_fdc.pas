@@ -30,6 +30,8 @@ procedure fdc_tick(m: PMachine);
 procedure fdc_advance(m: PMachine; cpu_cycles: QWord);
 procedure fdc_set_porta(m: PMachine; porta: Byte); { PSG port A: drive/side select }
 function  fdc_open_image(m: PMachine; drive: Integer; const path: string): Integer;
+{ Close any image on a drive and free its STX protection metadata. }
+procedure fdc_unload_image(m: PMachine; drive: Integer);
 function  fdc_open_hd(m: PMachine; const path: string): Integer;
 { eject a floppy at runtime: close image, clear present, abort any
   in-progress DMA on that drive so the CPU cannot hang on DRQ }
@@ -73,14 +75,7 @@ var
 begin
   f := @m^.fdc;
   for i := 0 to 1 do
-    if f^.present[i] <> 0 then
-    begin
-      Close(f^.img[i]);
-      if f^.img_readonly[i] <> 0 then DeleteFile(f^.img_tmpname[i]);
-      f^.present[i] := 0;
-      f^.img_readonly[i] := 0;
-      f^.img_tmpname[i] := '';
-    end;
+    fdc_unload_image(m, i);
   if f^.hd_name <> '' then
   begin
     Close(f^.hd_img);
@@ -290,6 +285,64 @@ begin
             (LongWord(buf[p + 2]) shl 16) or (LongWord(buf[p + 3]) shl 24);
 end;
 
+{ ---- STX protection metadata helpers ---- }
+{ lookup by (cyl, side, sector); nil when the drive has no metadata }
+function stx_meta_find(f: PFdc; drive, cyl, side, sector: Integer): PStxSectorMeta;
+var
+  idx: LongWord;
+begin
+  Result := nil;
+  if (f^.stx_meta[drive] = nil) or (sector < 1) or (cyl < 0) or (side < 0) then Exit;
+  idx := LongWord(cyl * f^.geom_heads[drive] + side) * LongWord(f^.geom_spt[drive])
+         + LongWord(sector - 1);
+  if idx >= f^.stx_meta_count[drive] then Exit;
+  Result := @f^.stx_meta[drive][idx];
+end;
+
+{ deterministic per-byte random source for fuzzy bits: reads at
+  different cycle counts give different bits, and a saved state
+  replays identically (hash of cycles + position) }
+function stx_fuzzy_rand(m: PMachine; salt: LongWord): Byte;
+var
+  h: LongWord;
+begin
+  h := LongWord(m^.cycles) * LongWord(2654435761);
+  h := h xor (salt * LongWord(2246822519));
+  h := h xor (LongWord(m^.fdc.track) * 40503 + LongWord(m^.fdc.sector) * 277
+       + LongWord(m^.fdc.cur_side) * 131 + LongWord(m^.fdc.cur_drive) * 17);
+  h := h xor (h shr 15); h := h * LongWord(3266489917); h := h xor (h shr 16);
+  Result := Byte(h);
+end;
+
+procedure fdc_unload_image(m: PMachine; drive: Integer);
+var
+  f: PFdc;
+begin
+  f := @m^.fdc;
+  if (drive < 0) or (drive > 1) then Exit;
+  if f^.present[drive] <> 0 then
+  begin
+    Close(f^.img[drive]);
+    if f^.img_readonly[drive] <> 0 then DeleteFile(f^.img_tmpname[drive]);
+  end;
+  if f^.stx_meta[drive] <> nil then
+  begin
+    FreeMem(f^.stx_meta[drive]);
+    f^.stx_meta[drive] := nil;
+  end;
+  f^.stx_meta_count[drive] := 0;
+  if f^.stx_fuzzy[drive] <> nil then
+  begin
+    FreeMem(f^.stx_fuzzy[drive]);
+    f^.stx_fuzzy[drive] := nil;
+  end;
+  f^.stx_fuzzy_size[drive] := 0;
+  f^.present[drive] := 0;
+  f^.img_readonly[drive] := 0;
+  f^.img_tmpname[drive] := '';
+  f^.img_name[drive] := '';
+end;
+
 function stx_open(m: PMachine; drive: Integer; const path: string): Integer;
 var
   f: PFdc;
@@ -301,8 +354,12 @@ var
   track_count, cyl, side, spt, heads, tracks, snum: Integer;
   sector_count, flags, sflags, scode: Integer;
   rec_size, fuzzy, off: LongWord;
+  fuzzy_needed, fuzzy_total, fuzzy_base, fuzzy_cur: LongWord;
   data_area, src, dest: Integer;
+  any_meta: Boolean;
   tmp: string;
+  meta: PStxSectorMeta;
+  idx: LongWord;
 
   procedure fail;
   begin
@@ -310,10 +367,28 @@ var
     DeleteFile(tmp);
   end;
 
+  procedure free_meta;
+  begin
+    if f^.stx_meta[drive] <> nil then
+    begin
+      FreeMem(f^.stx_meta[drive]);
+      f^.stx_meta[drive] := nil;
+    end;
+    f^.stx_meta_count[drive] := 0;
+    if f^.stx_fuzzy[drive] <> nil then
+    begin
+      FreeMem(f^.stx_fuzzy[drive]);
+      f^.stx_fuzzy[drive] := nil;
+    end;
+    f^.stx_fuzzy_size[drive] := 0;
+  end;
+
 begin
   f := @m^.fdc;
   Result := -1;
   spt := 0; heads := 0; tracks := 0;
+  any_meta := False;
+  fuzzy_needed := 0; fuzzy_total := 0;
   Assign(fin, path);
   {$I-} Reset(fin, 1); {$I+}
   if IOResult <> 0 then Exit;
@@ -355,53 +430,40 @@ begin
         ': raw track image not supported');
       Exit;
     end;
-    if fuzzy <> 0 then
-    begin
-      WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
-        ': fuzzy mask not supported');
-      Exit;
-    end;
     if cyl + 1 > tracks then tracks := cyl + 1;
     if side + 1 > heads then heads := side + 1;
     if (flags and 1) <> 0 then
     begin
-      { complex track: validate the sector descriptors }
+      { complex track: validate the sector descriptors and that the
+        fuzzy mask record fits inside the record }
       if p + 16 + sector_count * 16 > p + Integer(rec_size) then
       begin
         WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
           ': descriptors outside record');
         Exit;
       end;
+      if Int64(p) + 16 + Int64(sector_count) * 16 + Int64(fuzzy) >
+         Int64(p) + Int64(rec_size) then
+      begin
+        WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+          ': fuzzy mask outside record');
+        Exit;
+      end;
+      fuzzy_total := fuzzy_total + fuzzy;
       for s := 0 to sector_count - 1 do
       begin
         sflags := buf[p + 16 + s * 16 + 14];
         scode := buf[p + 16 + s * 16 + 11];
         snum := buf[p + 16 + s * 16 + 10];
-        if (sflags and $80) <> 0 then
+        if (sflags and STX_SECTOR_RNF) <> 0 then
         begin
-          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
-            ': fuzzy bytes not supported');
-          Exit;
+          { RNF sectors carry no data and their ID fields may be
+            garbage (Hatari skips size/offset checks) }
+          any_meta := True;
+          if (snum >= 1) and (snum <= 32) and (snum > spt) then spt := snum;
+          Continue;
         end;
-        if (sflags and $20) <> 0 then
-        begin
-          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
-            ': deleted sector not supported');
-          Exit;
-        end;
-        if (sflags and $10) <> 0 then
-        begin
-          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
-            ': record-not-found not supported');
-          Exit;
-        end;
-        if (sflags and $08) <> 0 then
-        begin
-          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
-            ': CRC error not supported');
-          Exit;
-        end;
-        if (sflags and $01) <> 0 then
+        if (sflags and STX_SECTOR_TIMING) <> 0 then
         begin
           WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
             ': timing record not supported');
@@ -420,6 +482,10 @@ begin
           Exit;
         end;
         if snum > spt then spt := snum;
+        if (sflags and (STX_SECTOR_CRC or STX_SECTOR_DELETED or STX_SECTOR_FUZZY)) <> 0 then
+          any_meta := True;
+        if (sflags and STX_SECTOR_FUZZY) <> 0 then
+          fuzzy_needed := fuzzy_needed + ST_SECTOR;
       end;
     end
     else
@@ -441,38 +507,99 @@ begin
     WriteLn(StdErr, 'stx: no decodable sectors');
     Exit;
   end;
+  if fuzzy_needed > fuzzy_total then
+  begin
+    WriteLn(StdErr, 'stx: fuzzy mask too short (', fuzzy_total,
+      ' bytes present, ', fuzzy_needed, ' needed)');
+    Exit;
+  end;
+
+  { protection metadata, only when the image actually uses any }
+  if any_meta then
+  begin
+    GetMem(f^.stx_meta[drive], PtrInt(LongWord(tracks) * LongWord(heads) * LongWord(spt)) * SizeOf(StxSectorMeta));
+    f^.stx_meta_count[drive] := LongWord(tracks) * LongWord(heads) * LongWord(spt);
+    if fuzzy_total <> 0 then
+    begin
+      GetMem(f^.stx_fuzzy[drive], PtrInt(fuzzy_total));
+      f^.stx_fuzzy_size[drive] := fuzzy_total;
+    end;
+    if (f^.stx_meta[drive] = nil) or ((fuzzy_total <> 0) and (f^.stx_fuzzy[drive] = nil)) then
+    begin
+      free_meta;
+      Exit;
+    end;
+    for i := 0 to Integer(f^.stx_meta_count[drive]) - 1 do
+    begin
+      f^.stx_meta[drive][i].flags := 0;
+      f^.stx_meta[drive][i].fuzzy_off := STX_NO_FUZZY;
+    end;
+  end;
 
   { pass 2: decode into a temp file in absolute .ST layout }
   tmp := stx_tmpname(drive);
   Assign(fout, tmp);
   {$I-} Rewrite(fout, 1); {$I+}
-  if IOResult <> 0 then Exit;
+  if IOResult <> 0 then begin free_meta; Exit; end;
   FillChar(zero[0], ST_SECTOR, 0);
   total := tracks * heads * spt;
   for i := 0 to total - 1 do
     BlockWrite(fout, zero[0], ST_SECTOR);
 
+  fuzzy_base := 0;
   p := 16;
   for t := 0 to track_count - 1 do
   begin
     rec_size := stx_u32(buf, p);
+    fuzzy := stx_u32(buf, p + 4);
     sector_count := stx_u16(buf, p + 8);
     flags := stx_u16(buf, p + 10);
     cyl := buf[p + 14] and $7F;
     side := buf[p + 14] shr 7;
+    fuzzy_cur := 0;
     if (flags and 1) <> 0 then
     begin
-      data_area := p + 16 + sector_count * 16;
+      if any_meta and (fuzzy <> 0) then
+        Move(buf[p + 16 + sector_count * 16], f^.stx_fuzzy[drive][fuzzy_base], fuzzy);
+      data_area := p + 16 + sector_count * 16 + Integer(fuzzy);
       for s := 0 to sector_count - 1 do
       begin
-        off := stx_u32(buf, p + 16 + s * 16);
+        sflags := buf[p + 16 + s * 16 + 14];
         snum := buf[p + 16 + s * 16 + 10];
+        meta := nil;
+        if any_meta and (snum >= 1) and (snum <= spt) then
+        begin
+          idx := LongWord(cyl * heads + side) * LongWord(spt) + LongWord(snum - 1);
+          if idx < f^.stx_meta_count[drive] then
+            meta := @f^.stx_meta[drive][idx];
+        end;
+        if (sflags and STX_SECTOR_RNF) <> 0 then
+        begin
+          { record not found: no data in the image }
+          if meta <> nil then
+            meta^.flags := Byte(meta^.flags or STX_SECTOR_RNF);
+          Continue;
+        end;
+        if meta <> nil then
+        begin
+          meta^.flags := Byte(meta^.flags or (sflags and (STX_SECTOR_CRC or STX_SECTOR_DELETED)));
+          if (sflags and STX_SECTOR_FUZZY) <> 0 then
+          begin
+            { mask consumed SectorSize bytes per fuzzy sector, in
+              descriptor order (Hatari) }
+            meta^.flags := Byte(meta^.flags or STX_SECTOR_FUZZY);
+            meta^.fuzzy_off := fuzzy_base + fuzzy_cur;
+            fuzzy_cur := fuzzy_cur + ST_SECTOR;
+          end;
+        end;
+        off := stx_u32(buf, p + 16 + s * 16);
         if Int64(data_area) + Int64(off) + ST_SECTOR >
            Int64(p) + Int64(rec_size) then
         begin
           WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
             ': data outside record');
           fail;
+          free_meta;
           Exit;
         end;
         src := data_area + Integer(off);
@@ -491,6 +618,7 @@ begin
         BlockWrite(fout, buf[src], ST_SECTOR);
       end;
     end;
+    if (flags and 1) <> 0 then fuzzy_base := fuzzy_base + fuzzy;
     p := p + Integer(rec_size);
   end;
 
@@ -499,7 +627,7 @@ begin
   Assign(f^.img[drive], tmp);
   FileMode := 0;
   {$I-} Reset(f^.img[drive], 1); {$I+}
-  if IOResult <> 0 then begin DeleteFile(tmp); Exit; end;
+  if IOResult <> 0 then begin DeleteFile(tmp); free_meta; Exit; end;
   f^.img_name[drive] := path;
   f^.img_tmpname[drive] := tmp;
   f^.geom_spt[drive] := spt;
@@ -518,15 +646,7 @@ var
 begin
   f := @m^.fdc;
   if (drive < 0) or (drive > 1) then Exit(-1);
-  if f^.present[drive] <> 0 then
-  begin
-    Close(f^.img[drive]);
-    if f^.img_readonly[drive] <> 0 then DeleteFile(f^.img_tmpname[drive]);
-    f^.present[drive] := 0;
-  end;
-  f^.img_readonly[drive] := 0;
-  f^.img_tmpname[drive] := '';
-  f^.img_name[drive] := '';
+  fdc_unload_image(m, drive);
   if not open_rw(f^.img[drive], path) then Exit(-1);
   { format auto-detect by magic (same convention as other emulators) }
   n := 0;
@@ -569,15 +689,7 @@ var
 begin
   f := @m^.fdc;
   if (drive < 0) or (drive > 1) then Exit(-1);
-  if f^.present[drive] <> 0 then
-  begin
-    Close(f^.img[drive]);
-    if f^.img_readonly[drive] <> 0 then DeleteFile(f^.img_tmpname[drive]);
-    f^.present[drive] := 0;
-  end;
-  f^.img_readonly[drive] := 0;
-  f^.img_tmpname[drive] := '';
-  f^.img_name[drive] := '';
+  fdc_unload_image(m, drive);
   if f^.cur_drive = drive then
   begin
     { abort any in-progress transfer so the CPU cannot hang on DRQ }
@@ -715,6 +827,7 @@ end;
 procedure fdc_do_read_sector(m: PMachine);
 var
   f: PFdc;
+  meta: PStxSectorMeta;
 begin
   f := @m^.fdc;
   if f^.present[f^.cur_drive] = 0 then
@@ -723,6 +836,16 @@ begin
     fdc_complete_cmd(m);
     Exit;
   end;
+  meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, f^.sector);
+  if (meta <> nil) and ((meta^.flags and STX_SECTOR_RNF) <> 0) then
+  begin
+    { record not found: no data transfer, status bit 4 + IRQ }
+    f^.status := Byte(f^.status or STX_SECTOR_RNF);
+    fdc_complete_cmd(m);
+    Exit;
+  end;
+  if meta <> nil then
+    f^.status := Byte(f^.status or (meta^.flags and (STX_SECTOR_CRC or STX_SECTOR_DELETED)));
   Seek(f^.img[f^.cur_drive], sector_offset(f, f^.cur_drive) div 1);
   f^.sector_bytes_left := ST_SECTOR;
   f^.dma_active := 1;
@@ -778,7 +901,9 @@ var
 begin
   f := @m^.fdc;
   f^.cmd := cmd;
-  f^.status := f^.status or $01;
+  { a new command clears the status error bits (the WD1772 keeps only
+    the motor-on bit); busy sets }
+  f^.status := Byte((f^.status and $80) or $01);
   if (cmd and $08) <> 0 then f^.motor := 1;
   case cmd and $F0 of
     $00: begin { restore }
@@ -1006,6 +1131,9 @@ var
   b: Byte;
   n: Integer;
   pos: Int64;
+  meta: PStxSectorMeta;
+  mask: Byte;
+  i: Integer;
 begin
   f := @m^.fdc;
   if (f^.dma_active <> 0) and (m^.cycles >= f^.byte_cycle) then
@@ -1016,6 +1144,19 @@ begin
       b := 0;
       if f^.present[f^.cur_drive] <> 0 then
         BlockRead(f^.img[f^.cur_drive], b, 1, n);
+      { fuzzy bits: keep the bits the mask marks stable, randomize the
+        rest (Hatari FDC_ReadSector_STX) }
+      meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, f^.sector);
+      if (meta <> nil) and ((meta^.flags and STX_SECTOR_FUZZY) <> 0) and
+         (meta^.fuzzy_off <> STX_NO_FUZZY) then
+      begin
+        i := ST_SECTOR - f^.sector_bytes_left;
+        if meta^.fuzzy_off + LongWord(i) < f^.stx_fuzzy_size[f^.cur_drive] then
+        begin
+          mask := f^.stx_fuzzy[f^.cur_drive][meta^.fuzzy_off + LongWord(i)];
+          b := Byte((b and mask) or (stx_fuzzy_rand(m, LongWord(i)) and (not mask)));
+        end;
+      end;
       bus_write8(m, f^.dma_addr and $FFFFFF, b);
     end
     else

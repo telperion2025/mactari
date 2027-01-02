@@ -493,7 +493,7 @@ begin
     saved scalars then overwrite with the authoritative values) }
   for i := 0 to 1 do
   begin
-    if d^.present[i] <> 0 then begin Close(d^.img[i]); d^.present[i] := 0; end;
+    fdc_unload_image(m, i);   { also frees STX protection metadata }
     if (img_name[i] <> '') and (img_pos[i] <> U64_NONE) then
     begin
       if fdc_open_image(m, i, img_name[i]) = 0 then
