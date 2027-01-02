@@ -173,9 +173,13 @@ tools/asm68k/build/asm68k -o demo.bin tools/asm68k/examples/vbl_demo.s
 - CPU cycle counts are approximate per-instruction, not per-bus-cycle exact.
 - Optional SDL2 windowed frontend (`make gui`, needs SDL2 dev headers):
   `./build/st-emu-sdl --rom tos.img --gui` — resizable window, F11/
-  Alt+Return fullscreen, 48 kHz audio, keyboard/mouse via IKBD; runs
-  until the window is closed (or `--frames N`), paced unless `--warp`.
-  C host only; the headless binary remains the default.
+  Alt+Return fullscreen, 48 kHz audio, keyboard/mouse via IKBD;
+  runs until the window is closed (or `--frames N`), paced unless
+  `--warp`. Extras: full keypad scancodes, `--keymap FILE` mapping
+  overrides, gamepad -> IKBD joystick 0 (stick/dpad + A = fire), and
+  `--crt` software CRT filter (scanlines + grille + vignette, default
+  off). C host only; the headless binary remains the default
+  (DEVLOG §22/§28).
 
 ## Licence
 

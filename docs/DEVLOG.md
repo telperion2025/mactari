@@ -995,3 +995,48 @@ Full `make test`: 12/12 suites pass, zero warnings, `build/emutos.img`
 md5 unchanged; `make -C pascal integration-pass` fully green under
 fpc 3.2.2. With this, all planned STX/FDC format features are
 delivered.
+## 28. Frontend extras - keypad scancodes, keymap file, gamepad, CRT filter (C host only)
+
+Closes the remaining spec §13 frontend items on the optional SDL2 host
+(`gui/`, `make gui`; the Pascal host stays headless). No emulator-core
+change, no save-state impact.
+
+- **Keypad scancodes**: the SDL->ST mapping is now a table
+  (`gui/keymap.c`) instead of a switch, and gains the numeric keypad
+  (EmuTOS `bios/ikbd.c`: `KEYPAD_START 0x67`..`KEYPAD_END 0x70` =
+  7 8 9 4 5 6 1 2 3 0, `KEY_ENTER 0x72`) and the keypad operators
+  (Hatari keymap tables, cross-checked against libretro/hatari
+  `src/keymap.c` and ARAnyM `src/input.cpp`: DIVIDE 0x65, MULTIPLY
+  0x66, MINUS 0x4A, PLUS 0x4E, PERIOD 0x71) plus HELP 0x62.
+- **`--keymap FILE`** (config key `keymap`): per-line overrides
+  `<SDL scancode name> <ST code>` - `#` comments, hex or decimal
+  codes, 0 unmaps a key; names resolve via `SDL_GetScancodeFromName`
+  so names with spaces ("Keypad 7") work (the parser splits on the
+  LAST token). Bad lines are skipped with a warning; a missing file
+  keeps the built-in defaults.
+- **Gamepad**: the first SDL GameController (hotplug-aware) maps to
+  IKBD joystick 0 - left stick and dpad drive the direction bits
+  (repo convention: bit0 up, bit1 down, bit2 left, bit3 right; axis
+  threshold 8000/32767), A button is fire. Disconnect recenters.
+- **`--crt`** (config key `crt`, default off): software CRT filter
+  over the RGBA framebuffer before texture upload - scanlines (odd
+  rows x0.62), aperture grille (every 3rd column x0.85) and a
+  separable quadratic vignette (precomputed 8.8 fixed-point
+  row/column factors). SDL2 has no shader pipeline, so this is a
+  host-side pixel loop; the unfiltered path and the PPM dump (which
+  reads the shifter framebuffer directly) are byte-identical to
+  before.
+
+**Verification** (SDL2 from Debian `libsdl2-dev` headers + the
+pysdl2-dll runtime, dummy video/audio drivers): headless `make test`
+12/12 suites incl. new `test_host.c` cases for `--crt`/`--keymap`
+parsing; a keymap unit harness (default table incl. all keypad
+codes, file overrides, names with spaces, bad lines, unmap,
+missing-file fallback) ALL PASS; a gamepad harness driving a real
+SDL virtual joystick through `sdl_run` (stick left + dpad up + A
+held -> `ikbd.joy[0] = 0x05`, `joy_buttons[0] = 1`) ALL PASS; a CRT
+harness checking the filter math pixel-by-pixel (scanline/grille/
+vignette/combined factors, alpha preserved, source framebuffer
+untouched) ALL PASS; GUI smoke runs: default and `--crt` PPM md5
+identical to the pre-change golden, keymap load/fallback and
+gamepad/CRT log lines correct.
