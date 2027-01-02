@@ -1,5 +1,5 @@
 { Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. }
-{ test_fdc.pas — WD1772 + DMA read sector from .ST and .MSA images.
+{ test_fdc.pas — WD1772 + DMA read sector from .ST, .MSA and .STX images.
   Ported from tests/test_fdc.c }
 program test_fdc;
 
@@ -49,6 +49,280 @@ begin
   while (m^.fdc.irq = 0) and (m^.cycles - t0 < guard) do
     machine_run(m, 256);
   Result := m^.cycles - t0;
+end;
+
+{ ---- STX (Pasti) image support (DEVLOG §21) ---- }
+procedure put16le(var f: File; v: Integer);
+var
+  b: array[0..1] of Byte;
+begin
+  b[0] := Byte(v and $FF);
+  b[1] := Byte((v shr 8) and $FF);
+  BlockWrite(f, b[0], 2);
+end;
+
+procedure put32le(var f: File; v: LongWord);
+var
+  b: array[0..3] of Byte;
+begin
+  b[0] := Byte(v and $FF);
+  b[1] := Byte((v shr 8) and $FF);
+  b[2] := Byte((v shr 16) and $FF);
+  b[3] := Byte((v shr 24) and $FF);
+  BlockWrite(f, b[0], 4);
+end;
+
+procedure stx_file_header(var f: File; track_count: Integer);
+var
+  magic: array[0..3] of Byte;
+  b: Byte;
+begin
+  magic[0] := $52; magic[1] := $53; magic[2] := $59; magic[3] := 0;
+  BlockWrite(f, magic[0], 4);
+  put16le(f, 3);          { version }
+  put16le(f, 1);          { tool: Pasti }
+  put16le(f, 0);          { reserved }
+  b := Byte(track_count);
+  BlockWrite(f, b, 1);
+  b := 2;                   { revision }
+  BlockWrite(f, b, 1);
+  put32le(f, 0);          { reserved }
+end;
+
+{ simple track: flags=0, sector data follows the header directly }
+procedure stx_simple_track(var f: File; cyl, side, spt: Integer; first: Byte);
+var
+  sec: array[0..ST_SECTOR - 1] of Byte;
+  i: Integer;
+  nb1: Byte;
+begin
+  put32le(f, 16 + LongWord(spt) * ST_SECTOR);  { record size }
+  put32le(f, 0);                                { fuzzy mask }
+  put16le(f, spt);                             { sector count }
+  put16le(f, 0);                                { flags: simple }
+  put16le(f, 0);                                { track length }
+  nb1 := Byte(cyl or (side shl 7));
+  BlockWrite(f, nb1, 1);
+  nb1 := 0;
+  BlockWrite(f, nb1, 1);                        { type }
+  FillChar(sec[0], ST_SECTOR, first);
+  BlockWrite(f, sec[0], ST_SECTOR);
+  FillChar(sec[0], ST_SECTOR, 0);
+  for i := 1 to spt - 1 do
+    BlockWrite(f, sec[0], ST_SECTOR);
+end;
+
+{ complex track: flags bit 0, sector descriptors + data area.
+  reverse <> 0 stores the data area in reverse sector order. }
+procedure stx_complex_track(var f: File; cyl, side, spt: Integer; first: Byte;
+                            reverse: Integer; extra_flags: Integer;
+                            sflags: Byte; scode: Integer);
+var
+  sec: array[0..ST_SECTOR - 1] of Byte;
+  i, snum: Integer;
+  off: LongWord;
+  b: Byte;
+begin
+  put32le(f, 16 + LongWord(spt) * 16 + LongWord(spt) * ST_SECTOR);
+  put32le(f, 0);
+  put16le(f, spt);
+  put16le(f, 1 or extra_flags);
+  put16le(f, 0);
+  b := Byte(cyl or (side shl 7));
+  BlockWrite(f, b, 1);
+  b := 0;
+  BlockWrite(f, b, 1);
+  for i := 0 to spt - 1 do
+  begin
+    snum := i + 1;
+    if reverse <> 0 then off := LongWord(spt - snum) * ST_SECTOR
+    else off := LongWord(i) * ST_SECTOR;
+    put32le(f, off);       { data offset (relative to data area) }
+    put16le(f, 0);         { bit position }
+    put16le(f, 0);         { read time }
+    b := Byte(cyl); BlockWrite(f, b, 1);
+    b := Byte(side); BlockWrite(f, b, 1);
+    b := Byte(snum); BlockWrite(f, b, 1);
+    b := Byte(scode); BlockWrite(f, b, 1);
+    put16le(f, 0);         { CRC }
+    BlockWrite(f, sflags, 1);
+    b := 0; BlockWrite(f, b, 1);
+  end;
+  for i := 0 to spt - 1 do
+  begin
+    if reverse <> 0 then snum := spt - i
+    else snum := i + 1;
+    if snum = 1 then FillChar(sec[0], ST_SECTOR, first)
+    else FillChar(sec[0], ST_SECTOR, 0);
+    BlockWrite(f, sec[0], ST_SECTOR);
+  end;
+end;
+
+procedure test_stx;
+var
+  tpath, bad: string;
+  tf: File;
+  tm: PMachine;
+  m2: PMachine;
+  zb: Byte;
+  hdr: array[0..3] of Byte;
+begin
+  zb := 0;
+  tpath := '/tmp/test_fdc_pascal.stx';
+  bad := '/tmp/test_fdc_bad_pascal.stx';
+
+  { valid image: 2 cylinders x 2 sides x 9 sectors; t0 simple tracks,
+    t1 complex tracks (side 0 reversed data area, side 1 with
+    track-flags bit 5 set, which must be ignored) }
+  Assign(tf, tpath);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 4);
+  stx_simple_track(tf, 0, 0, 9, $5A);
+  stx_simple_track(tf, 0, 1, 9, $A5);
+  stx_complex_track(tf, 1, 0, 9, $C3, 1, 0, 0, 2);
+  stx_complex_track(tf, 1, 1, 9, $7E, 0, $20, 0, 2);
+  Close(tf);
+
+  tm := machine_create(1, 512 * 1024);
+  bus_write32(tm, 0, $8000);
+  bus_write32(tm, 4, $1000);
+  bus_write16(tm, $1000, $60FE); { bra.s * }
+  machine_reset(tm);
+
+  Check(fdc_open_image(tm, 0, tpath) = 0, 'stx open');
+  Check(tm^.fdc.present[0] = 1, 'stx present');
+  Check(tm^.fdc.img_readonly[0] = 1, 'stx readonly');
+  Check(tm^.fdc.img_name[0] = tpath, 'stx name');
+  Check((tm^.fdc.geom_spt[0] = 9) and (tm^.fdc.geom_heads[0] = 2) and
+        (tm^.fdc.geom_tracks[0] = 2), 'stx geom');
+
+  { simple tracks (porta $01 = drive A side 0, $00 = side 1) }
+  fdc_read_sector(tm, $01, 0, 1, $40);
+  Check(bus_read8(tm, $4000) = $5A, 'stx t0s0 byte0');
+  Check(bus_read8(tm, $4000 + 511) = $5A, 'stx t0s0 byte511');
+  fdc_read_sector(tm, $00, 0, 1, $42);
+  Check(bus_read8(tm, $4200) = $A5, 'stx t0s1 byte0');
+
+  { complex tracks: descriptor offsets (reversed data area) and the
+    ignored track-flags bit 5 }
+  fdc_read_sector(tm, $01, 1, 1, $44);
+  Check(bus_read8(tm, $4400) = $C3, 'stx t1s0 byte0');
+  Check(bus_read8(tm, $4400 + 511) = $C3, 'stx t1s0 byte511');
+  fdc_read_sector(tm, $00, 1, 1, $46);
+  Check(bus_read8(tm, $4600) = $7E, 'stx t1s1 byte0');
+
+  { zero-filled sectors }
+  fdc_read_sector(tm, $01, 1, 9, $44);
+  Check(bus_read8(tm, $4400) = $00, 'stx t1s0s9 zero');
+  fdc_read_sector(tm, $01, 0, 9, $40);
+  Check(bus_read8(tm, $4000) = $00, 'stx t0s0s9 zero');
+
+  { write attempt on the read-only STX image: write-protect error }
+  fdc_set_porta(tm, $01);
+  fdc_write(tm, $FF8609, $00); fdc_write(tm, $FF860B, $48); fdc_write(tm, $FF860D, $00);
+  fdc_write(tm, $FF8606, $82); fdc_write(tm, $FF8604, 0);
+  fdc_write(tm, $FF8606, $84); fdc_write(tm, $FF8604, 1);
+  fdc_write(tm, $FF8606, $80); fdc_write(tm, $FF8604, $A0);
+  machine_run(tm, 1000);
+  Check((tm^.fdc.status and $40) <> 0, 'stx write protect');
+  fdc_read_sector(tm, $01, 0, 1, $40);
+  Check(bus_read8(tm, $4000) = $5A, 'stx data untouched');
+
+  { state round-trip: image re-opened (and re-decoded) on load }
+  Check(machine_save_state(tm, '/tmp/test_fdc_stx_pas.stst') = 0, 'stx state save');
+  m2 := machine_create(1, 512 * 1024);
+  Check(machine_load_state(m2, '/tmp/test_fdc_stx_pas.stst') = 0, 'stx state load');
+  Check(m2^.fdc.present[0] = 1, 'stx state present');
+  Check(m2^.fdc.img_readonly[0] = 1, 'stx state readonly');
+  Check(m2^.fdc.img_name[0] = tpath, 'stx state name');
+  fdc_read_sector(m2, $01, 0, 1, $40);
+  Check(bus_read8(m2, $4000) = $5A, 'stx state read simple');
+  fdc_read_sector(m2, $01, 1, 1, $44);
+  Check(bus_read8(m2, $4400) = $C3, 'stx state read complex');
+  machine_destroy(m2);
+  DeleteFile('/tmp/test_fdc_stx_pas.stst');
+
+  { unsupported / corrupt files are rejected }
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  hdr[0] := $52; hdr[1] := $53; hdr[2] := $59; hdr[3] := 0;
+  BlockWrite(tf, hdr[0], 4);
+  put16le(tf, 3);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx truncated rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  put32le(tf, 16); put32le(tf, 0); put16le(tf, 0); put16le(tf, $40);
+  put16le(tf, 0);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx track image rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  put32le(tf, 16); put32le(tf, 4); put16le(tf, 0); put16le(tf, 0);
+  put16le(tf, 0);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx fuzzy mask rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, $80, 2);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx fuzzy sector rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, $10, 2);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx RNF rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, $08, 2);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx CRC error rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, $01, 2);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx timing rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, 0, 3);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx size code rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  put32le(tf, 8); put32le(tf, 0); put16le(tf, 0); put16le(tf, 0);
+  put16le(tf, 0);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx bad record size rejected');
+
+  Assign(tf, bad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  stx_simple_track(tf, 0, 0, 0, 0);
+  Close(tf);
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx no sectors rejected');
+
+  DeleteFile(bad);
+  DeleteFile(tpath);
+  machine_destroy(tm);
 end;
 
 procedure test_precise_timing;
@@ -317,6 +591,7 @@ begin
   DeleteFile('/tmp/test_fdc_bad.msa');
   DeleteFile(mpath);
 
+  test_stx;
   test_precise_timing;
 
   machine_destroy(m);

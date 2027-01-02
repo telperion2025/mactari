@@ -144,7 +144,7 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 ### 7.3 Disk image formats
 - `.ST` (raw sector image, 9 sectors/track, 80 tracks, 1–2 sides) — **done**, read/write
 - `.MSA` (Magic Shadow Archiver, with track compression) — **done, read-only**: magic-detected on open, RLE-decoded to a temp raw image in absolute .ST layout, geometry from the header, writes return the WD1772 write-protect error (DEVLOG §16)
-- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games) — open (see §17)
+- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games) — container support delivered read-only for plain sector data (DEVLOG §21: simple tracks and sector-descriptor tracks decoded to .ST layout); protection features (fuzzy sectors, raw track images, variable bit rate) rejected with a clear error — open (see §17)
 - Write support for `.ST`; `.MSA` read-only (re-encoding RLE on write is out of scope); `.STX` read-only initially.
 - Geometry autodetect from image size (`.ST`) or header (`.MSA`); support 2 drives (A:, B:) and toggle.
 
@@ -274,7 +274,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 ## 17. Open Questions / Risks
 
 - The MFP vector table in §8.2 is pinned to the canonical assignments and cross-checked against Hatari/TOS, but should still be re-validated on real hardware or against a reference emulator during M5 — highest residual risk for boot correctness.
-- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6. *(Precise FDC timing delivered — DEVLOG §20; `.STX` container support itself remains open.)*
+- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6. *(Precise FDC timing delivered — DEVLOG §20; `.STX` plain sector data containers delivered read-only — DEVLOG §21; protection features — fuzzy bits, raw track images, variable bit rate — remain open.)*
 - High-res mono mode requires separate 71 Hz output path or host-side mode switch. *(Done — DEVLOG §19: `--mono` selects the 71 Hz high-res mode: GPIP7 mono detect, 224 cycles/line x 501 lines, 640x400 1bpp rendering; EmuTOS boots its mono desktop.)*
 - RTC (RP5C01) presence varies by board revision; make optional.
 

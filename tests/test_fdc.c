@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 Andrew Christison. GPL version 2 or later, see LICENSE. */
-/* test_fdc.c — WD1772 + DMA read sector from .ST and .MSA images */
+/* test_fdc.c — WD1772 + DMA read sector from .ST, .MSA and .STX images */
 #include "machine.h"
 #include "state.h"
 #include <stdio.h>
@@ -36,6 +36,217 @@ static uint64_t cmd_wait_irq(Machine *m, uint8_t cmd, uint64_t guard) {
     while (!m->fdc.irq && m->cycles - t0 < guard)
         machine_run(m, 256);
     return m->cycles - t0;
+}
+
+/* ---- STX (Pasti) image support (DEVLOG §21) ---- */
+static void put16le(FILE *f, uint16_t v) {
+    uint8_t b[2] = { (uint8_t)(v & 0xFF), (uint8_t)(v >> 8) };
+    fwrite(b, 1, 2, f);
+}
+static void put32le(FILE *f, uint32_t v) {
+    uint8_t b[4] = { (uint8_t)(v & 0xFF), (uint8_t)((v >> 8) & 0xFF),
+                     (uint8_t)((v >> 16) & 0xFF), (uint8_t)(v >> 24) };
+    fwrite(b, 1, 4, f);
+}
+static void stx_file_header(FILE *f, int track_count) {
+    fwrite("RSY\0", 1, 4, f);
+    put16le(f, 3);          /* version */
+    put16le(f, 1);          /* tool: Pasti */
+    put16le(f, 0);          /* reserved */
+    fputc(track_count, f);
+    fputc(2, f);            /* revision */
+    put32le(f, 0);          /* reserved */
+}
+/* simple track: flags=0, sector data follows the header directly */
+static void stx_simple_track(FILE *f, int cyl, int side, int spt, uint8_t first) {
+    uint8_t sec[512];
+    put32le(f, 16 + (uint32_t)spt * 512);  /* record size */
+    put32le(f, 0);                          /* fuzzy mask */
+    put16le(f, (uint16_t)spt);             /* sector count */
+    put16le(f, 0);                          /* flags: simple */
+    put16le(f, 0);                          /* track length */
+    fputc(cyl | (side << 7), f);
+    fputc(0, f);                            /* type */
+    memset(sec, first, 512); fwrite(sec, 1, 512, f);
+    memset(sec, 0, 512);
+    for (int i = 1; i < spt; i++) fwrite(sec, 1, 512, f);
+}
+/* complex track: flags bit 0, sector descriptors + data area.
+ * reverse != 0 stores the data area in reverse sector order (offsets
+ * must still land each sector correctly). */
+static void stx_complex_track(FILE *f, int cyl, int side, int spt, uint8_t first,
+                              int reverse, uint16_t extra_flags,
+                              uint8_t sflags, int scode) {
+    uint8_t sec[512];
+    put32le(f, 16 + (uint32_t)spt * 16 + (uint32_t)spt * 512);
+    put32le(f, 0);
+    put16le(f, (uint16_t)spt);
+    put16le(f, (uint16_t)(1 | extra_flags));
+    put16le(f, 0);
+    fputc(cyl | (side << 7), f);
+    fputc(0, f);
+    for (int i = 0; i < spt; i++) {
+        int snum = i + 1;
+        uint32_t off = reverse ? (uint32_t)(spt - snum) * 512
+                               : (uint32_t)i * 512;
+        put32le(f, off);       /* data offset (relative to data area) */
+        put16le(f, 0);         /* bit position */
+        put16le(f, 0);         /* read time */
+        fputc(cyl, f); fputc(side, f); fputc(snum, f); fputc(scode, f);
+        put16le(f, 0);         /* CRC */
+        fputc(sflags, f); fputc(0, f);
+    }
+    for (int i = 0; i < spt; i++) {
+        int snum = reverse ? spt - i : i + 1;
+        memset(sec, snum == 1 ? first : 0, 512);
+        fwrite(sec, 1, 512, f);
+    }
+}
+
+static void test_stx(void) {
+    const char *path = "/tmp/test_fdc.stx";
+    const char *bad = "/tmp/test_fdc_bad.stx";
+    Machine *m;
+    FILE *f;
+
+    /* valid image: 2 cylinders x 2 sides x 9 sectors; t0 simple tracks,
+     * t1 complex tracks (side 0 with reversed data area, side 1 with
+     * track-flags bit 5 set, which must be ignored) */
+    f = fopen(path, "wb");
+    stx_file_header(f, 4);
+    stx_simple_track(f, 0, 0, 9, 0x5A);
+    stx_simple_track(f, 0, 1, 9, 0xA5);
+    stx_complex_track(f, 1, 0, 9, 0xC3, 1, 0, 0, 2);
+    stx_complex_track(f, 1, 1, 9, 0x7E, 0, 0x20, 0, 2);
+    fclose(f);
+
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * */
+    machine_reset(m);
+
+    CHECK(fdc_open_image(m, 0, path) == 0);
+    CHECK(m->fdc.present[0] == 1);
+    CHECK(m->fdc.img_readonly[0] == 1);
+    CHECK(!strcmp(m->fdc.img_name[0], path));
+    CHECK(m->fdc.geom_spt[0] == 9 && m->fdc.geom_heads[0] == 2 &&
+          m->fdc.geom_tracks[0] == 2);
+
+    /* simple tracks (porta 0x01 = drive A side 0, 0x00 = side 1) */
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x5A);
+    CHECK(bus_read8(m, 0x4000 + 511) == 0x5A);
+    fdc_read_sector(m, 0x00, 0, 1, 0x42);
+    CHECK(bus_read8(m, 0x4200) == 0xA5);
+
+    /* complex tracks: descriptor offsets (reversed data area) and the
+     * ignored track-flags bit 5 */
+    fdc_read_sector(m, 0x01, 1, 1, 0x44);
+    CHECK(bus_read8(m, 0x4400) == 0xC3);
+    CHECK(bus_read8(m, 0x4400 + 511) == 0xC3);
+    fdc_read_sector(m, 0x00, 1, 1, 0x46);
+    CHECK(bus_read8(m, 0x4600) == 0x7E);
+
+    /* zero-filled sectors */
+    fdc_read_sector(m, 0x01, 1, 9, 0x44);
+    CHECK(bus_read8(m, 0x4400) == 0x00);
+    fdc_read_sector(m, 0x01, 0, 9, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x00);
+
+    /* write attempt on the read-only STX image: write-protect error */
+    fdc_set_porta(m, 0x01);
+    fdc_write(m, 0xFF8609, 0x00); fdc_write(m, 0xFF860B, 0x48); fdc_write(m, 0xFF860D, 0x00);
+    fdc_write(m, 0xFF8606, 0x82); fdc_write(m, 0xFF8604, 0);
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, 1);
+    fdc_write(m, 0xFF8606, 0x80); fdc_write(m, 0xFF8604, 0xA0);
+    machine_run(m, 1000);
+    CHECK(m->fdc.status & 0x40);
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x5A);
+
+    /* state round-trip: image re-opened (and re-decoded) on load */
+    CHECK(machine_save_state(m, "/tmp/test_fdc_stx.stst") == 0);
+    {
+        Machine *m2 = machine_create(1, 512 * 1024);
+        CHECK(machine_load_state(m2, "/tmp/test_fdc_stx.stst") == 0);
+        CHECK(m2->fdc.present[0] == 1);
+        CHECK(m2->fdc.img_readonly[0] == 1);
+        CHECK(!strcmp(m2->fdc.img_name[0], path));
+        fdc_read_sector(m2, 0x01, 0, 1, 0x40);
+        CHECK(bus_read8(m2, 0x4000) == 0x5A);
+        fdc_read_sector(m2, 0x01, 1, 1, 0x44);
+        CHECK(bus_read8(m2, 0x4400) == 0xC3);
+        machine_destroy(m2);
+    }
+    remove("/tmp/test_fdc_stx.stst");
+
+    /* unsupported / corrupt files are rejected */
+    f = fopen(bad, "wb");                       /* truncated header */
+    fwrite("RSY\0", 1, 4, f); put16le(f, 3);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* raw track image */
+    stx_file_header(f, 1);
+    put32le(f, 16); put32le(f, 0); put16le(f, 0); put16le(f, 0x40);
+    put16le(f, 0); fputc(0, f); fputc(0, f);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* fuzzy mask */
+    stx_file_header(f, 1);
+    put32le(f, 16); put32le(f, 4); put16le(f, 0); put16le(f, 0);
+    put16le(f, 0); fputc(0, f); fputc(0, f);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* fuzzy sector */
+    stx_file_header(f, 1);
+    stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x80, 2);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* record not found */
+    stx_file_header(f, 1);
+    stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x10, 2);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* CRC error sector */
+    stx_file_header(f, 1);
+    stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x08, 2);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* timing record */
+    stx_file_header(f, 1);
+    stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x01, 2);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* non-512 sector size */
+    stx_file_header(f, 1);
+    stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0, 3);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* bad record size */
+    stx_file_header(f, 1);
+    put32le(f, 8); put32le(f, 0); put16le(f, 0); put16le(f, 0);
+    put16le(f, 0); fputc(0, f); fputc(0, f);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    f = fopen(bad, "wb");                       /* no decodable sectors */
+    stx_file_header(f, 1);
+    stx_simple_track(f, 0, 0, 0, 0);
+    fclose(f);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+
+    remove(bad);
+    remove(path);
+    machine_destroy(m);
 }
 
 static void test_precise_timing(void) {
@@ -296,6 +507,7 @@ int main(void) {
         remove(mpath);
     }
 
+    test_stx();
     test_precise_timing();
 
     machine_destroy(m);

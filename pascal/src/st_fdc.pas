@@ -43,6 +43,7 @@ uses
 
 var
   msa_counter: Integer = 0;
+  stx_counter: Integer = 0;
 
 procedure fdc_reset(m: PMachine);
 var
@@ -251,10 +252,268 @@ begin
   Result := 0;
 end;
 
+{ STX (Pasti) support, ported from src/fdc.c.  All multi-byte values
+  little-endian.  File header (16 bytes): "RSY\0" magic, word version,
+  word tool, word reserved, byte track record count, byte revision,
+  long reserved.  Then one track record per track+side, advanced by the
+  record size: 16-byte track header (long record size, long fuzzy mask
+  size, word sector count, word flags (bit 0 = sector descriptors,
+  bit 6 = raw MFM track image, bit 7 = image sync word), word track
+  length, byte track number (bit 7 = side), byte type).  Simple tracks
+  (flags bit 0 clear) store sectorCount x 512 bytes right after the
+  header, sectors 1..N in order; complex tracks (bit 0 set) store
+  sectorCount 16-byte descriptors (long data offset relative to the
+  data area, word bit position, word read time, byte address track,
+  head, sector number, size code (128 << code), word CRC, byte flags
+  (bit 7 fuzzy, bit 5 deleted, bit 4 RNF, bit 3 CRC error, bit 0
+  timing), byte reserved) then the data area.  The decode lands in a
+  temp file in absolute .ST layout and is read-only.  Protection
+  features this emulator cannot represent (raw track images, fuzzy
+  masks/bytes, deleted/RNF/CRC-error sectors, non-512-byte sectors,
+  timing records) are rejected with a clear error on stderr. }
+
+function stx_tmpname(drive: Integer): string;
+begin
+  Inc(stx_counter);
+  Result := GetTempDir + 'mactari_stx_' + IntToStr(fpGetPid) + '_' +
+    IntToStr(drive) + '_' + IntToStr(stx_counter) + '.tmp';
+end;
+
+function stx_u16(const buf: array of Byte; p: Integer): Integer;
+begin
+  Result := buf[p] or (buf[p + 1] shl 8);
+end;
+
+function stx_u32(const buf: array of Byte; p: Integer): LongWord;
+begin
+  Result := LongWord(buf[p]) or (LongWord(buf[p + 1]) shl 8) or
+            (LongWord(buf[p + 2]) shl 16) or (LongWord(buf[p + 3]) shl 24);
+end;
+
+function stx_open(m: PMachine; drive: Integer; const path: string): Integer;
+var
+  f: PFdc;
+  fin, fout: File;
+  buf: array of Byte;
+  zero: array[0..ST_SECTOR - 1] of Byte;
+  size: Int64;
+  p, t, s, n, i, total: Integer;
+  track_count, cyl, side, spt, heads, tracks, snum: Integer;
+  sector_count, flags, sflags, scode: Integer;
+  rec_size, fuzzy, off: LongWord;
+  data_area, src, dest: Integer;
+  tmp: string;
+
+  procedure fail;
+  begin
+    Close(fout);
+    DeleteFile(tmp);
+  end;
+
+begin
+  f := @m^.fdc;
+  Result := -1;
+  spt := 0; heads := 0; tracks := 0;
+  Assign(fin, path);
+  {$I-} Reset(fin, 1); {$I+}
+  if IOResult <> 0 then Exit;
+  size := FileSize(fin);
+  if (size < 16) or (size > 32 * 1024 * 1024) then
+  begin
+    Close(fin);
+    Exit;
+  end;
+  SetLength(buf, Integer(size));
+  n := 0;
+  BlockRead(fin, buf[0], Integer(size), n);
+  Close(fin);
+  if n <> size then Exit;
+  if (buf[0] <> $52) or (buf[1] <> $53) or (buf[2] <> $59) or (buf[3] <> 0) then
+    Exit;
+  track_count := buf[10];
+  if track_count < 1 then Exit;
+
+  { pass 1: validate every track record and compute the geometry }
+  p := 16;
+  for t := 0 to track_count - 1 do
+  begin
+    if p + 16 > size then Exit;
+    rec_size := stx_u32(buf, p);
+    fuzzy := stx_u32(buf, p + 4);
+    sector_count := stx_u16(buf, p + 8);
+    flags := stx_u16(buf, p + 10);
+    cyl := buf[p + 14] and $7F;
+    side := buf[p + 14] shr 7;
+    if (rec_size < 16) or (Int64(p) + Int64(rec_size) > Int64(size)) then
+    begin
+      WriteLn(StdErr, 'stx: track record ', t, ': bad record size');
+      Exit;
+    end;
+    if (flags and $40) <> 0 then
+    begin
+      WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+        ': raw track image not supported');
+      Exit;
+    end;
+    if fuzzy <> 0 then
+    begin
+      WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+        ': fuzzy mask not supported');
+      Exit;
+    end;
+    if cyl + 1 > tracks then tracks := cyl + 1;
+    if side + 1 > heads then heads := side + 1;
+    if (flags and 1) <> 0 then
+    begin
+      { complex track: validate the sector descriptors }
+      if p + 16 + sector_count * 16 > p + Integer(rec_size) then
+      begin
+        WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+          ': descriptors outside record');
+        Exit;
+      end;
+      for s := 0 to sector_count - 1 do
+      begin
+        sflags := buf[p + 16 + s * 16 + 14];
+        scode := buf[p + 16 + s * 16 + 11];
+        snum := buf[p + 16 + s * 16 + 10];
+        if (sflags and $80) <> 0 then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
+            ': fuzzy bytes not supported');
+          Exit;
+        end;
+        if (sflags and $20) <> 0 then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
+            ': deleted sector not supported');
+          Exit;
+        end;
+        if (sflags and $10) <> 0 then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
+            ': record-not-found not supported');
+          Exit;
+        end;
+        if (sflags and $08) <> 0 then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
+            ': CRC error not supported');
+          Exit;
+        end;
+        if (sflags and $01) <> 0 then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
+            ': timing record not supported');
+          Exit;
+        end;
+        if scode <> 2 then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
+            ': size code ', scode, ' not supported (need 512-byte sectors)');
+          Exit;
+        end;
+        if (snum < 1) or (snum > 32) then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+            ': bad sector number ', snum);
+          Exit;
+        end;
+        if snum > spt then spt := snum;
+      end;
+    end
+    else
+    begin
+      { simple track: sectorCount x 512 bytes follow the header }
+      if (sector_count > 32) or
+         (rec_size < LongWord(16) + LongWord(sector_count) * LongWord(ST_SECTOR)) then
+      begin
+        WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+          ': bad simple track layout');
+        Exit;
+      end;
+      if sector_count > spt then spt := sector_count;
+    end;
+    p := p + Integer(rec_size);
+  end;
+  if (spt < 1) or (heads < 1) or (tracks < 1) then
+  begin
+    WriteLn(StdErr, 'stx: no decodable sectors');
+    Exit;
+  end;
+
+  { pass 2: decode into a temp file in absolute .ST layout }
+  tmp := stx_tmpname(drive);
+  Assign(fout, tmp);
+  {$I-} Rewrite(fout, 1); {$I+}
+  if IOResult <> 0 then Exit;
+  FillChar(zero[0], ST_SECTOR, 0);
+  total := tracks * heads * spt;
+  for i := 0 to total - 1 do
+    BlockWrite(fout, zero[0], ST_SECTOR);
+
+  p := 16;
+  for t := 0 to track_count - 1 do
+  begin
+    rec_size := stx_u32(buf, p);
+    sector_count := stx_u16(buf, p + 8);
+    flags := stx_u16(buf, p + 10);
+    cyl := buf[p + 14] and $7F;
+    side := buf[p + 14] shr 7;
+    if (flags and 1) <> 0 then
+    begin
+      data_area := p + 16 + sector_count * 16;
+      for s := 0 to sector_count - 1 do
+      begin
+        off := stx_u32(buf, p + 16 + s * 16);
+        snum := buf[p + 16 + s * 16 + 10];
+        if Int64(data_area) + Int64(off) + ST_SECTOR >
+           Int64(p) + Int64(rec_size) then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
+            ': data outside record');
+          fail;
+          Exit;
+        end;
+        src := data_area + Integer(off);
+        dest := ((cyl * heads + side) * spt + (snum - 1)) * ST_SECTOR;
+        Seek(fout, dest);
+        BlockWrite(fout, buf[src], ST_SECTOR);
+      end;
+    end
+    else
+    begin
+      for s := 0 to sector_count - 1 do
+      begin
+        src := p + 16 + s * ST_SECTOR;
+        dest := ((cyl * heads + side) * spt + s) * ST_SECTOR;
+        Seek(fout, dest);
+        BlockWrite(fout, buf[src], ST_SECTOR);
+      end;
+    end;
+    p := p + Integer(rec_size);
+  end;
+
+  Close(fout);
+  { reopen the temp file read-only as the drive image }
+  Assign(f^.img[drive], tmp);
+  FileMode := 0;
+  {$I-} Reset(f^.img[drive], 1); {$I+}
+  if IOResult <> 0 then begin DeleteFile(tmp); Exit; end;
+  f^.img_name[drive] := path;
+  f^.img_tmpname[drive] := tmp;
+  f^.geom_spt[drive] := spt;
+  f^.geom_heads[drive] := heads;
+  f^.geom_tracks[drive] := tracks;
+  f^.present[drive] := 1;
+  f^.img_readonly[drive] := 1;
+  Result := 0;
+end;
+
 function fdc_open_image(m: PMachine; drive: Integer; const path: string): Integer;
 var
   f: PFdc;
-  magic: array[0..1] of Byte;
+  magic: array[0..3] of Byte;
   n: Integer;
 begin
   f := @m^.fdc;
@@ -269,13 +528,19 @@ begin
   f^.img_tmpname[drive] := '';
   f^.img_name[drive] := '';
   if not open_rw(f^.img[drive], path) then Exit(-1);
-  { MSA auto-detect by magic $0E0F (same convention as other emulators) }
+  { format auto-detect by magic (same convention as other emulators) }
   n := 0;
-  BlockRead(f^.img[drive], magic[0], 2, n);
-  if (n = 2) and (magic[0] = $0E) and (magic[1] = $0F) then
+  BlockRead(f^.img[drive], magic[0], 4, n);
+  if (n >= 2) and (magic[0] = $0E) and (magic[1] = $0F) then
   begin
     Close(f^.img[drive]);
     Exit(msa_open(m, drive, path));
+  end;
+  if (n = 4) and (magic[0] = $52) and (magic[1] = $53) and
+     (magic[2] = $59) and (magic[3] = 0) then
+  begin
+    Close(f^.img[drive]);
+    Exit(stx_open(m, drive, path));
   end;
   Seek(f^.img[drive], 0);
   f^.img_name[drive] := path;
