@@ -276,6 +276,8 @@ type
     sync_pos: Word;       { sync word position (STX_TRACK_IMAGE_SYNC), else 0 }
     mfm_size: Word;       { track header MFMSize (bits for simple tracks) }
     is_simple: Byte;      { track record without a descriptor block }
+    has_descr: Byte;      { descriptor block present: sectors without a
+                            descriptor are absent from the image }
   end;
 
   Fdc = record
@@ -326,6 +328,12 @@ type
     stx_timing: array[0..1] of PWord;      { per-16-byte-block timing tables }
     stx_timing_size: array[0..1] of LongWord; { in words }
     dma_next_sector: Integer;              { READ ADDRESS: ID field being streamed }
+    { WRITE TRACK save buffer (host state, not serialized) }
+    wt_buf: array[0..1] of PByte;
+    wt_size: array[0..1] of LongWord;
+    wt_track: array[0..1] of Integer;
+    wt_side: array[0..1] of Integer;
+    wt_valid: array[0..1] of Integer;
   end;
 
   TEvent = record

@@ -1245,8 +1245,230 @@ var
   mlen: array[0..1] of Byte;
   mt24: array[0..23] of Byte;
   mt12: array[0..11] of Byte;
+
   m2: PMachine;
   bhdr: array[0..9] of Byte;
+
+{ ---- FDC gaps: absent sectors + WRITE TRACK save buffer (DEVLOG §26) ---- }
+{ descriptor track where only the listed sectors exist; sectors without a
+  descriptor are absent from the image (Hatari STX_FindSector fails) }
+procedure stx_sparse_track(var f: File; cyl, side: Integer;
+                           const sectors: array of Integer;
+                           const fills: array of Byte);
+var
+  sec: array[0..ST_SECTOR - 1] of Byte;
+  i, n: Integer;
+  b: Byte;
+begin
+  n := Length(sectors);
+  put32le(f, 16 + LongWord(n) * 16 + LongWord(n) * ST_SECTOR);
+  put32le(f, 0);              { fuzzy mask }
+  put16le(f, n);              { sector count = descriptor count }
+  put16le(f, 1);              { flags: sector descriptors }
+  put16le(f, 0);              { track length }
+  b := Byte(cyl or (side shl 7)); BlockWrite(f, b, 1);
+  b := 0; BlockWrite(f, b, 1);  { type }
+  for i := 0 to n - 1 do
+  begin
+    put32le(f, LongWord(i) * ST_SECTOR); { data offset rel. to track data }
+    put16le(f, 0);             { bit position }
+    put16le(f, 0);             { read time }
+    b := Byte(cyl); BlockWrite(f, b, 1);
+    b := Byte(side); BlockWrite(f, b, 1);
+    b := Byte(sectors[i]); BlockWrite(f, b, 1);
+    b := 2; BlockWrite(f, b, 1); { size code 2 = 512 bytes }
+    put16le(f, 0);             { CRC }
+    b := 0; BlockWrite(f, b, 1);
+    b := 0; BlockWrite(f, b, 1);
+  end;
+  for i := 0 to n - 1 do
+  begin
+    FillChar(sec[0], ST_SECTOR, fills[i]);
+    BlockWrite(f, sec[0], ST_SECTOR);
+  end;
+end;
+
+procedure test_fdc_gaps;
+const
+  SP02: array[0..1] of Integer = (1, 3);   { t0s0: sector 2 absent }
+  FL02: array[0..1] of Byte = ($11, $33);
+  SP2: array[0..0] of Integer = (3);       { t2s0: only sector 3 }
+  FL2: array[0..0] of Byte = ($55);
+var
+  m, m2: PMachine;
+  tf: File;
+  i, k: Integer;
+  imgA: array[0..63] of Byte;
+  imgB: array[0..31] of Byte;
+  pat: array[0..63] of Byte;
+  pat2: array[0..63] of Byte;
+  sA, sB: array[0..0] of TRawSector;
+  path, stpath: string;
+  zero: array[0..ST_SECTOR - 1] of Byte;
+begin
+  path := '/tmp/test_fdc_gaps_pascal.stx';
+  stpath := '/tmp/test_fdc_gaps_pascal.st';
+  for i := 0 to 63 do
+  begin
+    imgA[i] := Byte(i * 3 + 1);
+    pat[i] := Byte(i * 5 + 7);
+    pat2[i] := Byte($80 + i);
+  end;
+  for i := 0 to 31 do imgB[i] := Byte($A0 + i);
+  sA[0].id_track := 1; sA[0].id_head := 0; sA[0].id_sector := 1;
+  sA[0].id_size := 2; sA[0].id_crc := $1234; sA[0].flags := 0; sA[0].fill := $99;
+  sB[0].id_track := 1; sB[0].id_head := 1; sB[0].id_sector := 1;
+  sB[0].id_size := 2; sB[0].id_crc := $5678; sB[0].flags := 0; sB[0].fill := $88;
+
+  Assign(tf, path);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 5);
+  stx_sparse_track(tf, 0, 0, SP02, FL02);   { t0s0: 1,3 present }
+  stx_simple_track(tf, 0, 1, 3, $77);       { t0s1: simple track }
+  stx_raw_track(tf, 1, 0, 1, sA, 6268, $41, imgA, 64, 0); { t1s0 }
+  stx_raw_track(tf, 1, 1, 1, sB, 6268, $41, imgB, 32, 0); { t1s1 }
+  stx_sparse_track(tf, 2, 0, SP2, FL2);     { t2s0: only sector 3 }
+  Close(tf);
+
+  m := machine_create(1, 512 * 1024);
+  bus_write32(m, 0, $8000);
+  bus_write32(m, 4, $1000);
+  bus_write16(m, $1000, $60FE); { bra.s * }
+  machine_reset(m);
+
+  Check(fdc_open_image(m, 0, path) = 0, 'gaps: open stx');
+  Check((m^.fdc.geom_spt[0] = 3) and (m^.fdc.geom_heads[0] = 2) and
+        (m^.fdc.geom_tracks[0] = 3), 'gaps: geometry');
+
+  { absent sector (no descriptor) -> RNF, IRQ, no DMA write }
+  for i := 0 to 511 do bus_write8(m, $4000 + i, $EE);
+  fdc_read_sector(m, $01, 0, 2, $40);
+  Check(m^.fdc.irq = 1, 'gaps: absent irq');
+  Check((m^.fdc.status and STX_SECTOR_RNF) <> 0, 'gaps: absent rnf');
+  Check((bus_read8(m, $4000) = $EE) and (bus_read8(m, $41FF) = $EE),
+        'gaps: absent no dma write');
+
+  { present sectors on the same track still read fine }
+  fdc_read_sector(m, $01, 0, 1, $40);
+  Check(bus_read8(m, $4000) = $11, 'gaps: sector 1 data');
+  Check((m^.fdc.status and $38) = 0, 'gaps: sector 1 status');
+  fdc_read_sector(m, $01, 0, 3, $40);
+  Check(bus_read8(m, $4000) = $33, 'gaps: sector 3 data');
+  Check((m^.fdc.status and $38) = 0, 'gaps: sector 3 status');
+
+  { t2s0: sectors 1 and 2 absent, sector 3 present }
+  fdc_read_sector(m, $01, 2, 1, $40);
+  Check((m^.fdc.status and STX_SECTOR_RNF) <> 0, 'gaps: t2 sector 1 rnf');
+  fdc_read_sector(m, $01, 2, 2, $40);
+  Check((m^.fdc.status and STX_SECTOR_RNF) <> 0, 'gaps: t2 sector 2 rnf');
+  fdc_read_sector(m, $01, 2, 3, $40);
+  Check(bus_read8(m, $4000) = $55, 'gaps: t2 sector 3 data');
+  Check((m^.fdc.status and $38) = 0, 'gaps: t2 sector 3 status');
+
+  { simple tracks keep the zero-fill behavior (documented deviation) }
+  fdc_read_sector(m, $00, 0, 2, $40);
+  Check(bus_read8(m, $4000) = $00, 'gaps: simple zero fill');
+  Check((m^.fdc.status and $38) = 0, 'gaps: simple status');
+  Check(m^.fdc.irq = 1, 'gaps: simple irq');
+
+  { READ ADDRESS on t2s0 must always return sector 3's ID field,
+    whatever the rotational position (absent sectors are skipped) }
+  for k := 0 to 3 do
+  begin
+    for i := 0 to 15 do bus_write8(m, $6000 + i, $EE);
+    fdc_type3(m, $01, 2, $C0, $60, 4000000);
+    Check(m^.fdc.irq = 1, 'gaps: readaddr t2 irq');
+    Check(m^.fdc.dma_next_sector = 3, 'gaps: readaddr t2 next');
+    Check(bus_read8(m, $6002) = 3, 'gaps: readaddr t2 id');
+    Check(bus_read8(m, $6006) = $EE, 'gaps: readaddr t2 exactly 6');
+  end;
+  { READ ADDRESS on t0s0 never returns the absent sector 2 }
+  for k := 0 to 5 do
+  begin
+    for i := 0 to 15 do bus_write8(m, $6000 + i, $EE);
+    fdc_type3(m, $01, 0, $C0, $60, 4000000);
+    Check(m^.fdc.irq = 1, 'gaps: readaddr t0 irq');
+    Check(m^.fdc.dma_next_sector <> 2, 'gaps: readaddr t0 next');
+    Check(bus_read8(m, $6002) <> 2, 'gaps: readaddr t0 id');
+  end;
+
+  { WRITE TRACK on STX (t1s0, 64-byte raw image): streams memory into
+    the save buffer, then READ TRACK plays it back byte-exactly }
+  for i := 0 to 63 do bus_write8(m, $6000 + i, pat[i]);
+  fdc_type3(m, $01, 1, $F0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'gaps: writetrack irq');
+  Check((m^.fdc.status and $3C) = 0, 'gaps: writetrack status');
+  Check((m^.fdc.wt_valid[0] = 1) and (m^.fdc.wt_size[0] = 64) and
+        (m^.fdc.wt_track[0] = 1) and (m^.fdc.wt_side[0] = 0),
+        'gaps: writetrack save buffer');
+  for i := 0 to 127 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $01, 1, $E0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'gaps: readback irq');
+  for i := 0 to 63 do
+    Check(bus_read8(m, $6000 + i) = pat[i], 'gaps: readback byte');
+  Check(bus_read8(m, $6040) = $EE, 'gaps: readback exactly 64');
+
+  { the written track shadows only its own track/side: t1s1 still
+    streams its raw image }
+  for i := 0 to 63 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $00, 1, $E0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'gaps: other track irq');
+  for i := 0 to 31 do
+    Check(bus_read8(m, $6000 + i) = imgB[i], 'gaps: other track byte');
+  Check(bus_read8(m, $6020) = $EE, 'gaps: other track exactly 32');
+
+  { rewriting the same track replaces the save buffer }
+  for i := 0 to 63 do bus_write8(m, $6000 + i, pat2[i]);
+  fdc_type3(m, $01, 1, $F0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'gaps: rewrite irq');
+  Check((m^.fdc.status and $3C) = 0, 'gaps: rewrite status');
+  for i := 0 to 127 do bus_write8(m, $6000 + i, $EE);
+  fdc_type3(m, $01, 1, $E0, $60, 4000000);
+  Check(m^.fdc.irq = 1, 'gaps: rewrite readback irq');
+  for i := 0 to 63 do
+    Check(bus_read8(m, $6000 + i) = pat2[i], 'gaps: rewrite readback byte');
+  Check(bus_read8(m, $6040) = $EE, 'gaps: rewrite readback exactly 64');
+
+  { sector reads are unaffected by the written track }
+  fdc_read_sector(m, $01, 1, 1, $40);
+  Check(bus_read8(m, $4000) = $99, 'gaps: sector read after writetrack');
+  Check((m^.fdc.status and $38) = 0, 'gaps: sector read status');
+
+  { eject frees the save buffer }
+  Check(fdc_eject_image(m, 0) = 0, 'gaps: eject');
+  Check((m^.fdc.wt_buf[0] = nil) and (m^.fdc.wt_valid[0] = 0),
+        'gaps: eject frees save buffer');
+  machine_destroy(m);
+
+  { WRITE TRACK on a plain .ST image: not supported, lost-data status
+    (Hatari FDC_WriteTrack_ST), no save buffer, image untouched }
+  FillChar(zero[0], ST_SECTOR, 0);
+  Assign(tf, stpath);
+  Rewrite(tf, 1);
+  for i := 0 to 2 * 9 - 1 do BlockWrite(tf, zero[0], ST_SECTOR);
+  Close(tf);
+  m2 := machine_create(1, 512 * 1024);
+  bus_write32(m2, 0, $8000);
+  bus_write32(m2, 4, $1000);
+  bus_write16(m2, $1000, $60FE);
+  machine_reset(m2);
+  Check(fdc_open_image(m2, 0, stpath) = 0, 'gaps: open st');
+  for i := 0 to 63 do bus_write8(m2, $6000 + i, $5A);
+  fdc_type3(m2, $01, 0, $F0, $60, 4000000);
+  Check(m2^.fdc.irq = 1, 'gaps: st writetrack irq');
+  Check((m2^.fdc.status and $04) <> 0, 'gaps: st writetrack lost data');
+  Check((m2^.fdc.wt_valid[0] = 0) and (m2^.fdc.wt_buf[0] = nil),
+        'gaps: st writetrack no save buffer');
+  { the image still reads back normally afterwards }
+  fdc_read_sector(m2, $01, 0, 1, $40);
+  Check(m2^.fdc.irq = 1, 'gaps: st read after irq');
+  Check((m2^.fdc.status and $3C) = 0, 'gaps: st read after status');
+  machine_destroy(m2);
+
+  DeleteFile(path);
+  DeleteFile(stpath);
+end;
+
 begin
   path := '/tmp/test_fdc_pascal.st';
   FillChar(sector[0], 512, $5A);
@@ -1409,6 +1631,7 @@ begin
   test_stx_rawtrack;
   test_stx_timing;
   test_precise_timing;
+  test_fdc_gaps;
 
   machine_destroy(m);
   DeleteFile(path);
