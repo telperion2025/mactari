@@ -144,7 +144,7 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 ### 7.3 Disk image formats
 - `.ST` (raw sector image, 9 sectors/track, 80 tracks, 1–2 sides) — **done**, read/write
 - `.MSA` (Magic Shadow Archiver, with track compression) — **done, read-only**: magic-detected on open, RLE-decoded to a temp raw image in absolute .ST layout, geometry from the header, writes return the WD1772 write-protect error (DEVLOG §16)
-- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games) — container support delivered read-only (DEVLOG §21: simple tracks and sector-descriptor tracks decoded to .ST layout); phase 1 protection features delivered (DEVLOG §23: RNF/CRC-error/deleted-mark status bits and fuzzy bytes on sector reads); phase 2 delivered (DEVLOG §24: raw MFM track images, READ TRACK and READ ADDRESS with mastered ID fields); variable-bit-rate timing records (phase 3) rejected with a clear error — open (see §17)
+- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games) — container support delivered read-only (DEVLOG §21: simple tracks and sector-descriptor tracks decoded to .ST layout); phase 1 protection features delivered (DEVLOG §23: RNF/CRC-error/deleted-mark status bits and fuzzy bytes on sector reads); phase 2 delivered (DEVLOG §24: raw MFM track images, READ TRACK and READ ADDRESS with mastered ID fields); phase 3 delivered (DEVLOG §25: variable bit rate via revision-2 timing tables, revision-0 default table and whole-sector ReadTime) — all three planned phases complete (see §17)
 - Write support for `.ST`; `.MSA` read-only (re-encoding RLE on write is out of scope); `.STX` read-only initially.
 - Geometry autodetect from image size (`.ST`) or header (`.MSA`); support 2 drives (A:, B:) and toggle.
 
@@ -274,7 +274,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 ## 17. Open Questions / Risks
 
 - The MFP vector table in §8.2 is pinned to the canonical assignments and cross-checked against Hatari/TOS, but should still be re-validated on real hardware or against a reference emulator during M5 — highest residual risk for boot correctness.
-- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6. *(Precise FDC timing delivered — DEVLOG §20; `.STX` containers delivered read-only — DEVLOG §21; protection phase 1 — RNF/CRC/deleted status bits + fuzzy bytes — delivered — DEVLOG §23; phase 2 — raw track images + READ TRACK/READ ADDRESS — delivered — DEVLOG §24; phase 3 variable bit rate remains open.)*
+- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6. *(Precise FDC timing delivered — DEVLOG §20; `.STX` containers delivered read-only — DEVLOG §21; protection phase 1 — RNF/CRC/deleted status bits + fuzzy bytes — delivered — DEVLOG §23; phase 2 — raw track images + READ TRACK/READ ADDRESS — delivered — DEVLOG §24; phase 3 — variable bit rate — delivered — DEVLOG §25.)*
 - High-res mono mode requires separate 71 Hz output path or host-side mode switch. *(Done — DEVLOG §19: `--mono` selects the 71 Hz high-res mode: GPIP7 mono detect, 224 cycles/line x 501 lines, 640x400 1bpp rendering; EmuTOS boots its mono desktop.)*
 - RTC (RP5C01) presence varies by board revision; make optional.
 
@@ -319,8 +319,7 @@ files still load). High-res mono 71 Hz output is delivered (DEVLOG §19:
 and precise WD1772 FDC timing with it (DEVLOG §20: 32 us/byte DRQ, 300 RPM
 rotational latency, seek/step and head-settle delays). EmuTOS 1.3 boots to
 a byte-identical AES desktop on both the C and Pascal implementations.
-Remaining open: `.STX` copy-protection phase 3 (§17; phases 1-2
-delivered — DEVLOG §23/§24), the TOS 1.00–1.06 ROM matrix
+Remaining open: the TOS 1.00–1.06 ROM matrix
 (ROMs unavailable), and frontend extras (CRT shader, gamepad, keyboard
 map file — the SDL2 windowed frontend itself is delivered, DEVLOG §22).
 

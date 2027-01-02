@@ -30,10 +30,11 @@ Implemented and unit-tested:
   against `.ST` images (A:/B:) and read-only `.MSA` (magic-detected,
   RLE-decoded) and `.STX` (Pasti; simple and sector-descriptor tracks
   decoded, RNF/CRC-error/deleted-mark status bits, fuzzy bytes, raw MFM
-  track images, READ TRACK/READ ADDRESS) images — write-protect error
-  on write attempts — plus an ACSI hard-disk stub; precise timing:
-  32 us/byte DRQ, 300 RPM rotational latency, seek/step and
-  head-settle delays (DEVLOG §20/§21/§23/§24)
+  track images, READ TRACK/READ ADDRESS, variable bit rate via timing
+  tables and ReadTime) images — write-protect error on write attempts —
+  plus an ACSI hard-disk stub; precise timing: 32 us/byte DRQ, 300 RPM
+  rotational latency, seek/step and head-settle delays
+  (DEVLOG §20/§21/§23/§24/§25)
 - **IKBD** — 6850 ACIA at `0xFFFC00`, key/mouse/joystick injection, GPIP4 IRQ
 - **Blitter** — functional copy with done interrupt on GPIP3
 - **Save states** — versioned format, transactional load, `--save-state`/
@@ -163,10 +164,10 @@ tools/asm68k/build/asm68k -o demo.bin tools/asm68k/examples/vbl_demo.s
 - FDC timing models the WD1772 wire behavior (32 us/byte, 300 RPM
   rotational latency, step/settle delays) but is not bit-level
   cycle-exact. `.STX` images load read-only with per-sector RNF/CRC/
-  deleted-mark status bits, fuzzy bytes, raw MFM track images and
-  READ TRACK/READ ADDRESS (DEVLOG §23/§24); variable-bit-rate timing
-  records are still rejected with a clear error (STX phase 3 open),
-  and WRITE TRACK is a stub.
+  deleted-mark status bits, fuzzy bytes, raw MFM track images,
+  READ TRACK/READ ADDRESS and variable bit rate (DEVLOG §23/§24/§25 —
+  all three planned copy-protection phases delivered); WRITE TRACK
+  remains a stub and non-512-byte sectors are rejected.
 - CPU cycle counts are approximate per-instruction, not per-bus-cycle exact.
 - Optional SDL2 windowed frontend (`make gui`, needs SDL2 dev headers):
   `./build/st-emu-sdl --rom tos.img --gui` — resizable window, F11/

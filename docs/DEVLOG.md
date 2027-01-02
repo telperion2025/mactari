@@ -801,9 +801,11 @@ Phase 3 (variable-bit-rate timing records) remains open.
 
 - **Raw MFM track images** (track flags `0x40`, optional sync word
   `0x80`): the track record carries a size word (plus a sync-position
-  word when `0x80`) followed by the raw track bytes; sector data follows
-  the image and descriptor `DataOffset`s are relative to the end of the
-  image (Hatari `pSectorsImageData`). Image-only tracks (sector count 0)
+  word when `0x80`) followed by the raw track bytes. Descriptor
+  `DataOffset`s are relative to the track data start (after descriptors
+  and fuzzy mask, before the image header — Pasti doc:
+  `sector_data_position = track_data_position + dataOffset`), so sector
+  data may sit inside or after the image. Image-only tracks (sector count 0)
   are accepted; a track with sectors and no descriptor block stays a
   simple track and ignores the image flags (Hatari `STX_BuildTrack`).
   Images are validated to fit their record; image bytes are copied into
@@ -856,3 +858,56 @@ of an image whose size word exceeds its record. Pascal mirrored in
 warnings, `build/emutos.img` md5 unchanged; `make -C pascal
 integration-pass` fully green under fpc 3.2.2; C/Pascal toolchain
 parity byte-identical.
+
+## 25. STX copy protection, phase 3 — variable bit rate (timing tables + ReadTime) (C + Pascal)
+
+Final phase of `.STX` copy-protection emulation (spec §17), semantics
+anchored against Hatari's `src/floppies/stx.c` (`FDC_ReadSector_STX`
+timing distribution, `STX_BuildTrack` timing-record parsing) and the
+Pasti format documentation (DrCoolZic v0.5). This phase also fixes a
+phase-2 offset-base bug found during research: descriptor `DataOffset`s
+are relative to the track data start (before the image header), not to
+the end of the raw image — see the corrected §24 note above.
+
+- **Revision-2 timing records** (sector descriptor flag `0x01`, file
+  header revision byte = 2): the track carries a timing record after
+  the sector data — at `track_data + MaxOffsetSectorEnd`, or just after
+  the raw track image when all sector data sits inside it (Hatari
+  `pTiming` correction). The record is a 4-byte descriptor (flags +
+  size) followed by big-endian 16-bit words, 32 words (64 bytes) per
+  timing-flagged non-RNF sector in descriptor order. Words are
+  validated to fit the record and copied into a per-drive host-endian
+  blob; each sector's `StxSectorMeta.timing_off` points at its table.
+- **Revision-0 files** with the timing flag use Hatari's fixed
+  `TimingDataDefault` table (Macrodos), embedded as a shared 32-word
+  table in the blob — no timing data needed in the file.
+- **Whole-sector ReadTime** (descriptor word at offset 6, microseconds;
+  0 = standard): stored per sector and used when no block table exists.
+- **Per-byte transfer delay** on type-II sector reads: block cycles =
+  `word * 32 + 28` FDC cycles (8 MHz), distributed over the 16 bytes
+  with rint (ties-to-even) rounding — implemented as integer
+  `rint_shr()` so C and Pascal agree bit-for-bit; ReadTime distributes
+  `read_time * 8` FDC cycles over the 512 bytes the same way. FDC
+  cycles convert to CPU cycles at 0.125 us each. Writes, READ TRACK and
+  READ ADDRESS keep the standard 32 us/byte. All timing state is host
+  state rebuilt from `img_name` on load — **no save-state format
+  change**.
+- **Known deviations**: the first byte's delay is covered by the
+  rotational-latency model (which uses standard byte times for the ID
+  lead); READ TRACK synthesis ignores timing tables (Hatari does the
+  same — a track needing precise timing carries a raw image).
+
+**Verification**: `tests/test_fdc.c` gains `test_stx_timing()` — a
+revision-2 track with a standard sector, a timing-table sector (word
+0x100 → ~2x slow blocks) and a ReadTime sector (8192 us → ~0.5x rate),
+checking blob/meta wiring, big-endian conversion, data integrity on
+timed sectors, and measured transfer-rate ratios (first-DMA-byte → IRQ,
+which cancels rotational latency): plain ≈ 257 cycles/byte, table ≈ 2x,
+ReadTime ≈ 0.5x. A revision-0 image verifies the shared default table
+(~standard average rate), and a revision-2 image whose timing data
+exceeds its record is rejected. Pascal mirrored in
+`pascal/tests/test_fdc.pas`. Full `make test`: 12/12 suites pass, zero
+warnings, `build/emutos.img` md5 unchanged; `make -C pascal
+integration-pass` fully green under fpc 3.2.2; C/Pascal toolchain
+parity byte-identical. With this, all three planned STX
+copy-protection phases are delivered.
