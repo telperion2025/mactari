@@ -250,6 +250,9 @@ void fdc_unload_image(Machine *m, int drive) {
     f->stx_track_blob_size[drive] = 0;
     free(f->stx_timing[drive]); f->stx_timing[drive] = NULL;
     f->stx_timing_size[drive] = 0;
+    free(f->wt_buf[drive]); f->wt_buf[drive] = NULL;
+    f->wt_size[drive] = 0;
+    f->wt_valid[drive] = 0;
     f->dma_next_sector = 0;
     f->present[drive] = 0;
     f->img_readonly[drive] = 0;
@@ -511,6 +514,8 @@ static int stx_open(Machine *m, int drive, const char *path) {
             if (ti) {
                 ti->mfm_size = mfm_size;
                 ti->is_simple = (uint8_t)simple;
+                ti->has_descr = (uint8_t)(!simple && sector_count > 0 &&
+                                          (flags & STX_TRACK_SECTORS));
             }
             if (!simple) {
                 if (flags & STX_TRACK_IMAGE) {
@@ -814,7 +819,12 @@ static void fdc_id_field(Machine *m, int sector, uint8_t id[6]) {
  * track header's MFMSize (bits for simple tracks), else standard */
 static uint32_t fdc_track_size(Machine *m) {
     Fdc *f = &m->fdc;
-    StxTrackInfo *ti = stx_raw_find(f, f->cur_drive, f->track, f->cur_side);
+    StxTrackInfo *ti;
+    int d = f->cur_drive;
+    if (f->wt_valid[d] && f->wt_track[d] == f->track &&
+        f->wt_side[d] == f->cur_side && f->wt_size[d])
+        return f->wt_size[d]; /* written track takes precedence */
+    ti = stx_raw_find(f, d, f->track, f->cur_side);
     if (ti && ti->raw_off != STX_RAW_NONE && ti->raw_size) return ti->raw_size;
     if (ti && ti->mfm_size) {
         uint32_t sz = ti->is_simple ? (uint32_t)ti->mfm_size / 8 : ti->mfm_size;
@@ -834,6 +844,12 @@ static uint8_t fdc_track_byte(Machine *m, uint32_t pos) {
     int spt = f->geom_spt[f->cur_drive] ? f->geom_spt[f->cur_drive] : ST_SPT;
     uint32_t p;
     int s;
+    {
+        int d = f->cur_drive;
+        if (f->wt_valid[d] && f->wt_track[d] == f->track &&
+            f->wt_side[d] == f->cur_side && pos < f->wt_size[d])
+            return f->wt_buf[d][pos]; /* written track takes precedence */
+    }
     if (ti && ti->raw_off != STX_RAW_NONE && pos < ti->raw_size)
         return f->stx_track_blob[f->cur_drive][ti->raw_off + pos];
     if (pos >= total || pos < FDC_GAP1) return 0x4E;
@@ -841,6 +857,13 @@ static uint8_t fdc_track_byte(Machine *m, uint32_t pos) {
     for (s = 1; s <= spt; s++) {
         uint8_t id[6];
         long off = ((long)f->track * f->geom_heads[f->cur_drive] + f->cur_side) * spt + (s - 1);
+        if (ti && ti->has_descr) {
+            /* synthesize only sectors that actually have a descriptor
+             * (Hatari iterates the track's real sectors) */
+            StxSectorMeta *m2 = stx_meta_find(f, f->cur_drive, f->track,
+                                              f->cur_side, s);
+            if (!m2 || !m2->id_valid) continue;
+        }
         if (p + 614 >= total) break; /* sector would not fit: pad (Hatari) */
         if (pos < p + FDC_GAP2) return 0x00;
         p += FDC_GAP2;
@@ -942,6 +965,38 @@ static uint64_t fdc_sector_byte_delay(Machine *m, uint32_t idx) {
     return cpu ? cpu : 1;
 }
 
+static void fdc_do_write_track(Machine *m) {
+    Fdc *f = &m->fdc;
+    uint64_t rev, pos, lat;
+    uint32_t size;
+    int d = f->cur_drive;
+    if (!f->img[d]) { f->status |= 0x04; fdc_complete_cmd(m); return; }
+    if (!f->stx_raw[d]) {
+        /* ST/MSA: write track not supported (Hatari FDC_WriteTrack_ST
+         * returns lost-data) */
+        f->status |= 0x04;
+        fdc_complete_cmd(m);
+        return;
+    }
+    size = fdc_track_size(m);
+    free(f->wt_buf[d]);
+    f->wt_buf[d] = malloc(size ? size : 1);
+    if (!f->wt_buf[d]) { f->status |= 0x04; fdc_complete_cmd(m); return; }
+    f->wt_size[d] = size;
+    f->wt_track[d] = f->track;
+    f->wt_side[d] = f->cur_side;
+    f->wt_valid[d] = 0; /* valid only once the transfer completes */
+    /* type III: wait for the index pulse, then stream the whole track */
+    rev = fdc_rev_cycles(m);
+    pos = m->cycles % rev;
+    lat = (rev - pos) % rev;
+    f->sector_bytes_left = (int)size;
+    f->dma_active = 1;
+    f->drq = 1;
+    f->dma_dir = 1; /* memory -> FDC */
+    f->byte_cycle = m->cycles + lat;
+}
+
 static void fdc_do_read_track(Machine *m) {
     Fdc *f = &m->fdc;
     uint64_t rev, pos, lat;
@@ -971,6 +1026,19 @@ static void fdc_do_read_address(Machine *m) {
     pos = m->cycles % rev;
     next = (int)(pos / slot) + 1;
     if (next > spt) next = 1;
+    {
+        /* descriptor tracks: the next ID field is the next sector that
+         * actually has a descriptor (absent sectors are skipped) */
+        StxTrackInfo *ti = stx_raw_find(f, f->cur_drive, f->track, f->cur_side);
+        if (ti && ti->has_descr) {
+            int guard = 0;
+            while (guard++ < spt) {
+                meta = stx_meta_find(f, f->cur_drive, f->track, f->cur_side, next);
+                if (meta && meta->id_valid) break;
+                if (++next > spt) next = 1;
+            }
+        }
+    }
     f->dma_next_sector = next;
     lat = ((uint64_t)(next - 1) * slot + rev - pos) % rev;
     /* Hatari: an ID field with both RNF and CRC set reports a CRC error */
@@ -994,6 +1062,17 @@ static void fdc_do_read_sector(Machine *m) {
         f->status |= STX_SECTOR_RNF;
         fdc_complete_cmd(m);
         return;
+    }
+    {
+        /* descriptor tracks: a sector with no descriptor is absent from
+         * the image -> RNF (Hatari STX_FindSector fails). Simple tracks
+         * and non-STX images keep the zero-fill behavior. */
+        StxTrackInfo *ti = stx_raw_find(f, f->cur_drive, f->track, f->cur_side);
+        if (ti && ti->has_descr && (!meta || !meta->id_valid)) {
+            f->status |= STX_SECTOR_RNF;
+            fdc_complete_cmd(m);
+            return;
+        }
     }
     if (meta)
         f->status |= (uint8_t)(meta->flags & (STX_SECTOR_CRC | STX_SECTOR_DELETED));
@@ -1097,8 +1176,9 @@ static void fdc_command(Machine *m, uint8_t cmd) {
             fdc_do_read_track(m);
             f->pending_cmd = 1;
             break;
-        case 0xF0: /* write track (stub: images are read-only) */
-            fdc_complete_cmd(m);
+        case 0xF0: /* write track */
+            fdc_do_write_track(m);
+            f->pending_cmd = 1;
             break;
         default:
             fdc_complete_cmd(m);
@@ -1245,7 +1325,13 @@ void fdc_tick(Machine *m) {
             bus_write8(m, f->dma_addr & 0xFFFFFF, b);
         } else {
             uint8_t b = bus_read8(m, f->dma_addr & 0xFFFFFF);
-            if (f->img[f->cur_drive]) {
+            if ((f->cmd & 0xF0) == 0xF0) {
+                /* write track: store into the save buffer */
+                int d = f->cur_drive;
+                uint32_t idx = f->wt_size[d] - (uint32_t)f->sector_bytes_left;
+                if (f->wt_buf[d] && idx < f->wt_size[d])
+                    f->wt_buf[d][idx] = b;
+            } else if (f->img[f->cur_drive]) {
                 long pos = ftell(f->img[f->cur_drive]);
                 fseek(f->img[f->cur_drive], sector_offset(f, f->cur_drive) + (ST_SECTOR - f->sector_bytes_left), SEEK_SET);
                 fwrite(&b, 1, 1, f->img[f->cur_drive]);
@@ -1259,6 +1345,7 @@ void fdc_tick(Machine *m) {
             f->drq = 0;
             if (f->sector_count > 0) f->sector_count--;
             if ((f->cmd & 0xC0) == 0x80) f->sector++; /* type II only */
+            if ((f->cmd & 0xF0) == 0xF0) f->wt_valid[f->cur_drive] = 1;
             fdc_complete_cmd(m);
             f->pending_cmd = 0;
         }
