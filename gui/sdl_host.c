@@ -39,6 +39,10 @@ typedef struct SdlHost {
     SDL_Texture *tex;
     SdlAudio audio;
     int fullscreen;
+    SDL_GameController *pad;
+    SDL_JoystickID pad_id;
+    int joy_mask;      /* IKBD joystick 0: bit0 up, 1 down, 2 left, 3 right */
+    int joy_buttons;   /* nonzero = fire (reported as bit 7) */
 } SdlHost;
 
 static SdlHost *g_host;
@@ -73,6 +77,68 @@ static void on_audio_samples(Machine *m, const int16_t *buf, int n) {
     if (g_prev_audio) g_prev_audio(m, buf, n);   /* e.g. --audio FILE */
 }
 
+/* ---- gamepad: SDL GameController -> IKBD joystick 0 ----
+ * Left stick and dpad drive the direction bits (ikbd.h: bit0 up,
+ * bit1 down, bit2 left, bit3 right); the A button is fire. */
+#define PAD_AXIS_THRESHOLD 8000   /* of 32767 */
+
+static void pad_apply(SdlHost *h) {
+    ikbd_joystick(h->m, 0, h->joy_mask, h->joy_buttons);
+}
+
+static void pad_open(SdlHost *h, int device_index) {
+    if (h->pad || !SDL_IsGameController(device_index)) return;
+    h->pad = SDL_GameControllerOpen(device_index);
+    if (!h->pad) return;
+    h->pad_id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(h->pad));
+    fprintf(stderr, "gamepad: '%s' -> joystick 0 (left stick/dpad, A = fire)\n",
+            SDL_GameControllerName(h->pad));
+}
+
+static void pad_open_first(SdlHost *h) {
+    int i, n = SDL_NumJoysticks();
+    for (i = 0; i < n; i++)
+        if (SDL_IsGameController(i)) { pad_open(h, i); break; }
+    if (!h->pad)
+        fprintf(stderr, "gamepad: no controller found\n");
+}
+
+static void pad_axis(SdlHost *h, int axis, int value) {
+    int mask = h->joy_mask;
+    if (axis == 0) {         /* left stick X */
+        mask &= ~0x0C;
+        if (value < -PAD_AXIS_THRESHOLD) mask |= 0x04;
+        else if (value > PAD_AXIS_THRESHOLD) mask |= 0x08;
+    } else if (axis == 1) {  /* left stick Y */
+        mask &= ~0x03;
+        if (value < -PAD_AXIS_THRESHOLD) mask |= 0x01;
+        else if (value > PAD_AXIS_THRESHOLD) mask |= 0x02;
+    } else return;
+    if (mask != h->joy_mask) { h->joy_mask = mask; pad_apply(h); }
+}
+
+static void pad_button(SdlHost *h, int button, int pressed) {
+    int mask = h->joy_mask, buttons = h->joy_buttons;
+    switch (button) {
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:
+        if (pressed) mask |= 0x01; else mask &= ~0x01; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+        if (pressed) mask |= 0x02; else mask &= ~0x02; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+        if (pressed) mask |= 0x04; else mask &= ~0x04; break;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+        if (pressed) mask |= 0x08; else mask &= ~0x08; break;
+    case SDL_CONTROLLER_BUTTON_A:
+        buttons = pressed ? 1 : 0; break;
+    default: return;
+    }
+    if (mask != h->joy_mask || buttons != h->joy_buttons) {
+        h->joy_mask = mask;
+        h->joy_buttons = buttons;
+        pad_apply(h);
+    }
+}
+
 /* ---- input ---- */
 static void toggle_fullscreen(SdlHost *h) {
     h->fullscreen = !h->fullscreen;
@@ -104,6 +170,29 @@ static int poll_events(SdlHost *h) {
         }
         case SDL_MOUSEMOTION:
             ikbd_mouse_move(h->m, e.motion.xrel, e.motion.yrel);
+            break;
+        case SDL_CONTROLLERAXISMOTION:
+            if (h->pad && e.caxis.which == h->pad_id)
+                pad_axis(h, e.caxis.axis, e.caxis.value);
+            break;
+        case SDL_CONTROLLERBUTTONDOWN:
+        case SDL_CONTROLLERBUTTONUP:
+            if (h->pad && e.cbutton.which == h->pad_id)
+                pad_button(h, e.cbutton.button,
+                           e.type == SDL_CONTROLLERBUTTONDOWN);
+            break;
+        case SDL_CONTROLLERDEVICEADDED:
+            pad_open(h, e.cdevice.which);
+            break;
+        case SDL_CONTROLLERDEVICEREMOVED:
+            if (h->pad && e.cdevice.which == h->pad_id) {
+                SDL_GameControllerClose(h->pad);
+                h->pad = NULL;
+                h->joy_mask = 0;
+                h->joy_buttons = 0;
+                pad_apply(h);
+                fprintf(stderr, "gamepad: disconnected\n");
+            }
             break;
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP: {
@@ -146,8 +235,10 @@ int sdl_run(Machine *m, const HostConfig *cfg) {
     keymap_init();
     if (cfg->keymap[0])
         keymap_load(cfg->keymap);   /* failure keeps the built-in defaults */
+    pad_open_first(&h);
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS |
+                 SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         g_host = NULL;
         return -1;
@@ -227,6 +318,7 @@ int sdl_run(Machine *m, const HostConfig *cfg) {
         m->audio_samples = g_prev_audio;
         g_prev_audio = NULL;
     }
+    if (h.pad) SDL_GameControllerClose(h.pad);
     SDL_DestroyTexture(h.tex);
     SDL_DestroyRenderer(h.ren);
     SDL_DestroyWindow(h.win);
