@@ -59,6 +59,7 @@ begin
   f^.irq := 0; f^.drq := 0;
   f^.dma_addr := 0; f^.dma_mode := 0; f^.sector_count := 0;
   f^.dma_active := 0; f^.pending_cmd := 0; f^.sector_bytes_left := 0;
+  f^.dma_next_sector := 0;
   f^.cur_drive := 0; f^.cur_side := 0; f^.selected := 0;
   for i := 0 to 1 do
   begin
@@ -337,6 +338,19 @@ begin
     f^.stx_fuzzy[drive] := nil;
   end;
   f^.stx_fuzzy_size[drive] := 0;
+  if f^.stx_raw[drive] <> nil then
+  begin
+    FreeMem(f^.stx_raw[drive]);
+    f^.stx_raw[drive] := nil;
+  end;
+  f^.stx_raw_count[drive] := 0;
+  if f^.stx_track_blob[drive] <> nil then
+  begin
+    FreeMem(f^.stx_track_blob[drive]);
+    f^.stx_track_blob[drive] := nil;
+  end;
+  f^.stx_track_blob_size[drive] := 0;
+  f^.dma_next_sector := 0;
   f^.present[drive] := 0;
   f^.img_readonly[drive] := 0;
   f^.img_tmpname[drive] := '';
@@ -352,13 +366,17 @@ var
   size: Int64;
   p, t, s, n, i, total: Integer;
   track_count, cyl, side, spt, heads, tracks, snum: Integer;
-  sector_count, flags, sflags, scode: Integer;
+  sector_count, flags, sflags, scode, mfm_size: Integer;
   rec_size, fuzzy, off: LongWord;
   fuzzy_needed, fuzzy_total, fuzzy_base, fuzzy_cur: LongWord;
+  raw_total, raw_base: LongWord;
   data_area, src, dest: Integer;
-  any_meta: Boolean;
+  track_data: Int64;
+  hdr, img_size: Integer;
+  any_meta, saw_descr, saw_raw, simple: Boolean;
   tmp: string;
   meta: PStxSectorMeta;
+  ti: PStxTrackInfo;
   idx: LongWord;
 
   procedure fail;
@@ -381,14 +399,26 @@ var
       f^.stx_fuzzy[drive] := nil;
     end;
     f^.stx_fuzzy_size[drive] := 0;
+    if f^.stx_raw[drive] <> nil then
+    begin
+      FreeMem(f^.stx_raw[drive]);
+      f^.stx_raw[drive] := nil;
+    end;
+    f^.stx_raw_count[drive] := 0;
+    if f^.stx_track_blob[drive] <> nil then
+    begin
+      FreeMem(f^.stx_track_blob[drive]);
+      f^.stx_track_blob[drive] := nil;
+    end;
+    f^.stx_track_blob_size[drive] := 0;
   end;
 
 begin
   f := @m^.fdc;
   Result := -1;
   spt := 0; heads := 0; tracks := 0;
-  any_meta := False;
-  fuzzy_needed := 0; fuzzy_total := 0;
+  any_meta := False; saw_descr := False; saw_raw := False;
+  fuzzy_needed := 0; fuzzy_total := 0; raw_total := 0;
   Assign(fin, path);
   {$I-} Reset(fin, 1); {$I+}
   if IOResult <> 0 then Exit;
@@ -417,6 +447,7 @@ begin
     fuzzy := stx_u32(buf, p + 4);
     sector_count := stx_u16(buf, p + 8);
     flags := stx_u16(buf, p + 10);
+    mfm_size := stx_u16(buf, p + 12);
     cyl := buf[p + 14] and $7F;
     side := buf[p + 14] shr 7;
     if (rec_size < 16) or (Int64(p) + Int64(rec_size) > Int64(size)) then
@@ -424,34 +455,58 @@ begin
       WriteLn(StdErr, 'stx: track record ', t, ': bad record size');
       Exit;
     end;
-    if (flags and $40) <> 0 then
-    begin
-      WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
-        ': raw track image not supported');
-      Exit;
-    end;
     if cyl + 1 > tracks then tracks := cyl + 1;
     if side + 1 > heads then heads := side + 1;
-    if (flags and 1) <> 0 then
+    { Hatari STX_BuildTrack: a track with sectors and no descriptor
+      block is a simple track (image flags ignored); everything else
+      carries the fuzzy mask and the optional raw track image }
+    simple := (sector_count > 0) and ((flags and STX_TRACK_SECTORS) = 0);
+    if not simple then
     begin
-      { complex track: validate the sector descriptors and that the
-        fuzzy mask record fits inside the record }
+      { validate the fuzzy mask and the optional raw image header
+        (sync word + size word precede the image; sector data follows
+        the image) }
+      track_data := Int64(p) + 16 + Int64(sector_count) * 16 + Int64(fuzzy);
       if p + 16 + sector_count * 16 > p + Integer(rec_size) then
       begin
         WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
           ': descriptors outside record');
         Exit;
       end;
-      if Int64(p) + 16 + Int64(sector_count) * 16 + Int64(fuzzy) >
-         Int64(p) + Int64(rec_size) then
+      if track_data > Int64(p) + Int64(rec_size) then
       begin
         WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
           ': fuzzy mask outside record');
         Exit;
       end;
       fuzzy_total := fuzzy_total + fuzzy;
-      for s := 0 to sector_count - 1 do
+      if (flags and STX_TRACK_IMAGE) <> 0 then
       begin
+        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then hdr := 4 else hdr := 2;
+        if track_data + hdr > Int64(p) + Int64(rec_size) then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+            ': image header outside record');
+          Exit;
+        end;
+        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then
+          img_size := stx_u16(buf, Integer(track_data) + 2)
+        else
+          img_size := stx_u16(buf, Integer(track_data));
+        if track_data + hdr + img_size > Int64(p) + Int64(rec_size) then
+        begin
+          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+            ': track image outside record');
+          Exit;
+        end;
+        raw_total := raw_total + LongWord(img_size);
+        saw_raw := True;
+      end;
+      if (flags and STX_TRACK_SECTORS) <> 0 then
+      begin
+        saw_descr := True;
+        for s := 0 to sector_count - 1 do
+        begin
         sflags := buf[p + 16 + s * 16 + 14];
         scode := buf[p + 16 + s * 16 + 11];
         snum := buf[p + 16 + s * 16 + 10];
@@ -486,6 +541,7 @@ begin
           any_meta := True;
         if (sflags and STX_SECTOR_FUZZY) <> 0 then
           fuzzy_needed := fuzzy_needed + ST_SECTOR;
+        end;
       end;
     end
     else
@@ -502,6 +558,7 @@ begin
     end;
     p := p + Integer(rec_size);
   end;
+  if (spt < 1) and saw_raw then spt := 1; { image-only tracks: dummy geometry }
   if (spt < 1) or (heads < 1) or (tracks < 1) then
   begin
     WriteLn(StdErr, 'stx: no decodable sectors');
@@ -514,25 +571,50 @@ begin
     Exit;
   end;
 
-  { protection metadata, only when the image actually uses any }
-  if any_meta then
+  { protection metadata + per-track raw image index (host state) }
+  if any_meta or saw_descr then
   begin
     GetMem(f^.stx_meta[drive], PtrInt(LongWord(tracks) * LongWord(heads) * LongWord(spt)) * SizeOf(StxSectorMeta));
     f^.stx_meta_count[drive] := LongWord(tracks) * LongWord(heads) * LongWord(spt);
-    if fuzzy_total <> 0 then
-    begin
-      GetMem(f^.stx_fuzzy[drive], PtrInt(fuzzy_total));
-      f^.stx_fuzzy_size[drive] := fuzzy_total;
-    end;
-    if (f^.stx_meta[drive] = nil) or ((fuzzy_total <> 0) and (f^.stx_fuzzy[drive] = nil)) then
+    if f^.stx_meta[drive] = nil then
     begin
       free_meta;
       Exit;
     end;
+    FillChar(f^.stx_meta[drive][0],
+      Integer(f^.stx_meta_count[drive]) * SizeOf(StxSectorMeta), 0);
     for i := 0 to Integer(f^.stx_meta_count[drive]) - 1 do
-    begin
-      f^.stx_meta[drive][i].flags := 0;
       f^.stx_meta[drive][i].fuzzy_off := STX_NO_FUZZY;
+  end;
+  if fuzzy_total <> 0 then
+  begin
+    GetMem(f^.stx_fuzzy[drive], PtrInt(fuzzy_total));
+    f^.stx_fuzzy_size[drive] := fuzzy_total;
+    if f^.stx_fuzzy[drive] = nil then
+    begin
+      free_meta;
+      Exit;
+    end;
+  end;
+  GetMem(f^.stx_raw[drive], PtrInt(LongWord(tracks) * LongWord(heads)) * SizeOf(StxTrackInfo));
+  f^.stx_raw_count[drive] := LongWord(tracks) * LongWord(heads);
+  if f^.stx_raw[drive] = nil then
+  begin
+    free_meta;
+    Exit;
+  end;
+  FillChar(f^.stx_raw[drive][0],
+    Integer(f^.stx_raw_count[drive]) * SizeOf(StxTrackInfo), 0);
+  for i := 0 to Integer(f^.stx_raw_count[drive]) - 1 do
+    f^.stx_raw[drive][i].raw_off := STX_RAW_NONE;
+  if raw_total <> 0 then
+  begin
+    GetMem(f^.stx_track_blob[drive], PtrInt(raw_total));
+    f^.stx_track_blob_size[drive] := raw_total;
+    if f^.stx_track_blob[drive] = nil then
+    begin
+      free_meta;
+      Exit;
     end;
   end;
 
@@ -547,6 +629,7 @@ begin
     BlockWrite(fout, zero[0], ST_SECTOR);
 
   fuzzy_base := 0;
+  raw_base := 0;
   p := 16;
   for t := 0 to track_count - 1 do
   begin
@@ -554,24 +637,70 @@ begin
     fuzzy := stx_u32(buf, p + 4);
     sector_count := stx_u16(buf, p + 8);
     flags := stx_u16(buf, p + 10);
+    mfm_size := stx_u16(buf, p + 12);
     cyl := buf[p + 14] and $7F;
     side := buf[p + 14] shr 7;
+    simple := (sector_count > 0) and ((flags and STX_TRACK_SECTORS) = 0);
     fuzzy_cur := 0;
-    if (flags and 1) <> 0 then
+    track_data := Int64(p) + 16 + Int64(sector_count) * 16 + Int64(fuzzy);
+    data_area := Integer(track_data);
+    ti := nil;
+    if LongWord(cyl * heads + side) < f^.stx_raw_count[drive] then
+      ti := @f^.stx_raw[drive][cyl * heads + side];
+    if ti <> nil then
     begin
-      if any_meta and (fuzzy <> 0) then
+      ti^.mfm_size := Word(mfm_size);
+      if simple then ti^.is_simple := 1 else ti^.is_simple := 0;
+    end;
+    if not simple then
+    begin
+      if (flags and STX_TRACK_IMAGE) <> 0 then
+      begin
+        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then hdr := 4 else hdr := 2;
+        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then
+          img_size := stx_u16(buf, Integer(track_data) + 2)
+        else
+          img_size := stx_u16(buf, Integer(track_data));
+        if ti <> nil then
+        begin
+          ti^.raw_off := raw_base;
+          ti^.raw_size := Word(img_size);
+          if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then
+            ti^.sync_pos := stx_u16(buf, Integer(track_data))
+          else
+            ti^.sync_pos := 0;
+        end;
+        if (f^.stx_track_blob[drive] <> nil) and (img_size <> 0) then
+          Move(buf[Integer(track_data) + hdr],
+            f^.stx_track_blob[drive][raw_base], img_size);
+        raw_base := raw_base + LongWord(img_size);
+        data_area := Integer(track_data) + hdr + img_size;
+      end;
+      if (f^.stx_fuzzy[drive] <> nil) and (fuzzy <> 0) then
         Move(buf[p + 16 + sector_count * 16], f^.stx_fuzzy[drive][fuzzy_base], fuzzy);
-      data_area := p + 16 + sector_count * 16 + Integer(fuzzy);
+      if (flags and STX_TRACK_SECTORS) <> 0 then
       for s := 0 to sector_count - 1 do
       begin
         sflags := buf[p + 16 + s * 16 + 14];
         snum := buf[p + 16 + s * 16 + 10];
         meta := nil;
-        if any_meta and (snum >= 1) and (snum <= spt) then
+        if (f^.stx_meta[drive] <> nil) and (snum >= 1) and (snum <= spt) then
         begin
           idx := LongWord(cyl * heads + side) * LongWord(spt) + LongWord(snum - 1);
           if idx < f^.stx_meta_count[drive] then
             meta := @f^.stx_meta[drive][idx];
+        end;
+        if meta <> nil then
+        begin
+          { ID field as mastered (returned by READ ADDRESS) }
+          meta^.id_track := buf[p + 16 + s * 16 + 8];
+          meta^.id_head := buf[p + 16 + s * 16 + 9];
+          meta^.id_sector := buf[p + 16 + s * 16 + 10];
+          meta^.id_size := buf[p + 16 + s * 16 + 11];
+          meta^.id_crc := (Word(buf[p + 16 + s * 16 + 12]) shl 8) or
+            Word(buf[p + 16 + s * 16 + 13]);
+          meta^.bit_pos := stx_u16(buf, p + 16 + s * 16 + 4);
+          meta^.id_valid := 1;
         end;
         if (sflags and STX_SECTOR_RNF) <> 0 then
         begin
@@ -618,7 +747,7 @@ begin
         BlockWrite(fout, buf[src], ST_SECTOR);
       end;
     end;
-    if (flags and 1) <> 0 then fuzzy_base := fuzzy_base + fuzzy;
+    if not simple then fuzzy_base := fuzzy_base + fuzzy;
     p := p + Integer(rec_size);
   end;
 
@@ -824,6 +953,276 @@ begin
   Result := Result * ST_SECTOR;
 end;
 
+{ ---- raw track images + READ TRACK / READ ADDRESS (DEVLOG §24) ---- }
+
+{ CRC-16/CCITT-FALSE (poly 0x1021, preset 0xFFFF, MSB-first): the MFM
+  CRC the WD1772 generates over address marks + data (Hatari crc16) }
+function fdc_crc16_update(crc: Word; b: Byte): Word;
+var
+  i: Integer;
+begin
+  crc := crc xor (Word(b) shl 8);
+  for i := 0 to 7 do
+    if (crc and $8000) <> 0 then
+      crc := Word((crc shl 1) xor $1021)
+    else
+      crc := Word(crc shl 1);
+  Result := crc;
+end;
+
+function stx_raw_find(f: PFdc; drive, cyl, side: Integer): PStxTrackInfo;
+var
+  idx: LongWord;
+begin
+  Result := nil;
+  if (f^.stx_raw[drive] = nil) or (cyl < 0) or (side < 0) then Exit;
+  idx := LongWord(cyl * f^.geom_heads[drive] + side);
+  if idx >= f^.stx_raw_count[drive] then Exit;
+  Result := @f^.stx_raw[drive][idx];
+end;
+
+type
+  TIdBytes = array[0..5] of Byte;
+
+{ ID field (6 bytes) for a sector: mastered values from the STX
+  descriptor when present, else physical values with a computed CRC }
+procedure fdc_id_field(m: PMachine; sector: Integer; out id: TIdBytes);
+var
+  f: PFdc;
+  meta: PStxSectorMeta;
+  crc: Word;
+  i: Integer;
+begin
+  f := @m^.fdc;
+  meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, sector);
+  if (meta <> nil) and (meta^.id_valid <> 0) then
+  begin
+    id[0] := meta^.id_track; id[1] := meta^.id_head;
+    id[2] := meta^.id_sector; id[3] := meta^.id_size;
+    id[4] := Byte(meta^.id_crc shr 8); id[5] := Byte(meta^.id_crc and $FF);
+  end
+  else
+  begin
+    crc := $FFFF;
+    id[0] := f^.track; id[1] := Byte(f^.cur_side);
+    id[2] := Byte(sector); id[3] := 2; { 512-byte sectors }
+    for i := 0 to 2 do crc := fdc_crc16_update(crc, $A1);
+    crc := fdc_crc16_update(crc, $FE);
+    for i := 0 to 3 do crc := fdc_crc16_update(crc, id[i]);
+    id[4] := Byte(crc shr 8); id[5] := Byte(crc and $FF);
+  end;
+end;
+
+{ bytes in one track revolution: raw image size when present, else the
+  track header's MFMSize (bits for simple tracks), else standard }
+function fdc_track_size(m: PMachine): LongWord;
+var
+  f: PFdc;
+  ti: PStxTrackInfo;
+  sz: LongWord;
+begin
+  f := @m^.fdc;
+  ti := stx_raw_find(f, f^.cur_drive, f^.track, f^.cur_side);
+  if (ti <> nil) and (ti^.raw_off <> STX_RAW_NONE) and (ti^.raw_size <> 0) then
+  begin
+    Result := LongWord(ti^.raw_size);
+    Exit;
+  end;
+  if (ti <> nil) and (ti^.mfm_size <> 0) then
+  begin
+    if ti^.is_simple <> 0 then sz := LongWord(ti^.mfm_size) div 8
+    else sz := LongWord(ti^.mfm_size);
+    if sz <> 0 then
+    begin
+      Result := sz;
+      Exit;
+    end;
+  end;
+  Result := FDC_TRACK_BYTES_STANDARD;
+end;
+
+{ one byte of the current track at position pos: the raw image when the
+  STX record carries one, else a synthesized standard-layout track
+  (Hatari FDC_ReadTrack_STX): GAP1, then per sector GAP2 + sync + ID
+  field + GAP3a + GAP3b + data mark + data + CRC + GAP4, GAP5 padding }
+function fdc_track_byte(m: PMachine; pos: LongWord): Byte;
+var
+  f: PFdc;
+  ti: PStxTrackInfo;
+  total: LongWord;
+  spt: Integer;
+  p: LongWord;
+  s, i: Integer;
+  id: TIdBytes;
+  off: Int64;
+  b: Byte;
+  n: Integer;
+  crc: Word;
+begin
+  f := @m^.fdc;
+  ti := stx_raw_find(f, f^.cur_drive, f^.track, f^.cur_side);
+  total := fdc_track_size(m);
+  if f^.geom_spt[f^.cur_drive] <> 0 then spt := f^.geom_spt[f^.cur_drive]
+  else spt := ST_SPT;
+  if (ti <> nil) and (ti^.raw_off <> STX_RAW_NONE) and (pos < LongWord(ti^.raw_size)) then
+  begin
+    Result := f^.stx_track_blob[f^.cur_drive][ti^.raw_off + pos];
+    Exit;
+  end;
+  if (pos >= total) or (pos < FDC_GAP1) then
+  begin
+    Result := $4E;
+    Exit;
+  end;
+  p := FDC_GAP1;
+  for s := 1 to spt do
+  begin
+    off := (Int64(f^.track) * f^.geom_heads[f^.cur_drive] + f^.cur_side) * spt + (s - 1);
+    if p + 614 >= total then Break; { sector would not fit: pad (Hatari) }
+    if pos < p + FDC_GAP2 then begin Result := $00; Exit; end;
+    Inc(p, FDC_GAP2);
+    if pos < p + 4 then
+    begin
+      if pos - p < 3 then Result := $A1 else Result := $FE;
+      Exit;
+    end;
+    Inc(p, 4);
+    fdc_id_field(m, s, id);
+    if pos < p + 6 then begin Result := id[pos - p]; Exit; end;
+    Inc(p, 6);
+    if pos < p + FDC_GAP3A then begin Result := $4E; Exit; end;
+    Inc(p, FDC_GAP3A);
+    if pos < p + FDC_GAP3B then begin Result := $00; Exit; end;
+    Inc(p, FDC_GAP3B);
+    if pos < p + 4 then
+    begin
+      if pos - p < 3 then Result := $A1 else Result := $FB;
+      Exit;
+    end;
+    Inc(p, 4);
+    if pos < p + ST_SECTOR then
+    begin
+      b := 0;
+      if f^.present[f^.cur_drive] <> 0 then
+      begin
+        Seek(f^.img[f^.cur_drive], off * ST_SECTOR + Int64(pos - p));
+        BlockRead(f^.img[f^.cur_drive], b, 1, n);
+      end;
+      Result := b;
+      Exit;
+    end;
+    Inc(p, ST_SECTOR);
+    if pos < p + 2 then
+    begin
+      crc := $FFFF;
+      for i := 0 to 2 do crc := fdc_crc16_update(crc, $A1);
+      crc := fdc_crc16_update(crc, $FB);
+      for i := 0 to ST_SECTOR - 1 do
+      begin
+        b := 0;
+        if f^.present[f^.cur_drive] <> 0 then
+        begin
+          Seek(f^.img[f^.cur_drive], off * ST_SECTOR + i);
+          BlockRead(f^.img[f^.cur_drive], b, 1, n);
+        end;
+        crc := fdc_crc16_update(crc, b);
+      end;
+      if pos - p = 0 then Result := Byte(crc shr 8)
+      else Result := Byte(crc and $FF);
+      Exit;
+    end;
+    Inc(p, 2);
+    if pos < p + FDC_GAP4 then begin Result := $4E; Exit; end;
+    Inc(p, FDC_GAP4);
+  end;
+  Result := $4E; { GAP5 padding }
+end;
+
+{ one byte of the READ ADDRESS stream (the 6 ID-field bytes) }
+function fdc_id_byte(m: PMachine; i: LongWord): Byte;
+var
+  f: PFdc;
+  id: TIdBytes;
+  next, spt: Integer;
+  rev, slot: QWord;
+begin
+  f := @m^.fdc;
+  next := f^.dma_next_sector;
+  if next < 1 then
+  begin
+    { resumed from a save state: approximate the next ID field from
+      the current rotational position (documented deviation) }
+    rev := fdc_rev_cycles(m);
+    if f^.geom_spt[f^.cur_drive] <> 0 then spt := f^.geom_spt[f^.cur_drive]
+    else spt := ST_SPT;
+    slot := rev div QWord(spt);
+    next := Integer((m^.cycles mod rev) div slot) + 1;
+    if next > spt then next := 1;
+  end;
+  fdc_id_field(m, next, id);
+  if i < 6 then Result := id[i] else Result := 0;
+end;
+
+procedure fdc_do_read_track(m: PMachine);
+var
+  f: PFdc;
+  rev, pos, lat: QWord;
+begin
+  f := @m^.fdc;
+  if f^.present[f^.cur_drive] = 0 then
+  begin
+    f^.status := f^.status or $04;
+    fdc_complete_cmd(m);
+    Exit;
+  end;
+  { type III: wait for the index pulse, then stream the whole track }
+  rev := fdc_rev_cycles(m);
+  pos := m^.cycles mod rev;
+  lat := (rev - pos) mod rev;
+  f^.sector_bytes_left := Integer(fdc_track_size(m));
+  f^.dma_active := 1;
+  f^.drq := 1;
+  f^.dma_dir := 0;
+  f^.byte_cycle := m^.cycles + lat;
+end;
+
+procedure fdc_do_read_address(m: PMachine);
+var
+  f: PFdc;
+  rev, slot, pos, lat: QWord;
+  spt, next: Integer;
+  meta: PStxSectorMeta;
+begin
+  f := @m^.fdc;
+  if f^.present[f^.cur_drive] = 0 then
+  begin
+    f^.status := f^.status or $04;
+    fdc_complete_cmd(m);
+    Exit;
+  end;
+  { the next ID field to rotate under the head (uniform sector model,
+    like fdc_rot_latency) }
+  if f^.geom_spt[f^.cur_drive] <> 0 then spt := f^.geom_spt[f^.cur_drive]
+  else spt := ST_SPT;
+  rev := fdc_rev_cycles(m);
+  slot := rev div QWord(spt);
+  pos := m^.cycles mod rev;
+  next := Integer(pos div slot) + 1;
+  if next > spt then next := 1;
+  f^.dma_next_sector := next;
+  lat := (QWord(next - 1) * slot + rev - pos) mod rev;
+  { Hatari: an ID field with both RNF and CRC set reports a CRC error }
+  meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, next);
+  if (meta <> nil) and ((meta^.flags and STX_SECTOR_RNF) <> 0) and
+     ((meta^.flags and STX_SECTOR_CRC) <> 0) then
+    f^.status := Byte(f^.status or STX_SECTOR_CRC);
+  f^.sector_bytes_left := 6;
+  f^.dma_active := 1;
+  f^.drq := 1;
+  f^.dma_dir := 0;
+  f^.byte_cycle := m^.cycles + lat;
+end;
+
 procedure fdc_do_read_sector(m: PMachine);
 var
   f: PFdc;
@@ -973,7 +1372,15 @@ begin
       f^.pending_cmd := 0; { aborts a pending type-I completion too }
       if (cmd and $08) <> 0 then fdc_irq(m, 1) else fdc_irq(m, 0);
     end;
-    $C0, $E0, $F0: fdc_complete_cmd(m);
+    $C0: begin { read address }
+      fdc_do_read_address(m);
+      f^.pending_cmd := 1;
+    end;
+    $E0: begin { read track }
+      fdc_do_read_track(m);
+      f^.pending_cmd := 1;
+    end;
+    $F0: fdc_complete_cmd(m); { write track (stub: images are read-only) }
   else
     fdc_complete_cmd(m);
   end;
@@ -1142,19 +1549,27 @@ begin
     if f^.dma_dir = 0 then
     begin
       b := 0;
-      if f^.present[f^.cur_drive] <> 0 then
-        BlockRead(f^.img[f^.cur_drive], b, 1, n);
-      { fuzzy bits: keep the bits the mask marks stable, randomize the
-        rest (Hatari FDC_ReadSector_STX) }
-      meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, f^.sector);
-      if (meta <> nil) and ((meta^.flags and STX_SECTOR_FUZZY) <> 0) and
-         (meta^.fuzzy_off <> STX_NO_FUZZY) then
-      begin
-        i := ST_SECTOR - f^.sector_bytes_left;
-        if meta^.fuzzy_off + LongWord(i) < f^.stx_fuzzy_size[f^.cur_drive] then
+      case f^.cmd and $F0 of
+        $C0: { read address: 6 ID-field bytes }
+          b := fdc_id_byte(m, LongWord(6 - f^.sector_bytes_left));
+        $E0: { read track: raw image or synthesized track }
+          b := fdc_track_byte(m, fdc_track_size(m) -
+            LongWord(f^.sector_bytes_left));
+      else
+        if f^.present[f^.cur_drive] <> 0 then
+          BlockRead(f^.img[f^.cur_drive], b, 1, n);
+        { fuzzy bits: keep the bits the mask marks stable, randomize the
+          rest (Hatari FDC_ReadSector_STX) }
+        meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, f^.sector);
+        if (meta <> nil) and ((meta^.flags and STX_SECTOR_FUZZY) <> 0) and
+           (meta^.fuzzy_off <> STX_NO_FUZZY) then
         begin
-          mask := f^.stx_fuzzy[f^.cur_drive][meta^.fuzzy_off + LongWord(i)];
-          b := Byte((b and mask) or (stx_fuzzy_rand(m, LongWord(i)) and (not mask)));
+          i := ST_SECTOR - f^.sector_bytes_left;
+          if meta^.fuzzy_off + LongWord(i) < f^.stx_fuzzy_size[f^.cur_drive] then
+          begin
+            mask := f^.stx_fuzzy[f^.cur_drive][meta^.fuzzy_off + LongWord(i)];
+            b := Byte((b and mask) or (stx_fuzzy_rand(m, LongWord(i)) and (not mask)));
+          end;
         end;
       end;
       bus_write8(m, f^.dma_addr and $FFFFFF, b);
@@ -1178,7 +1593,7 @@ begin
       f^.dma_active := 0;
       f^.drq := 0;
       if f^.sector_count > 0 then Dec(f^.sector_count);
-      Inc(f^.sector);
+      if (f^.cmd and $C0) = $80 then Inc(f^.sector); { type II only }
       fdc_complete_cmd(m);
       f^.pending_cmd := 0;
     end;
