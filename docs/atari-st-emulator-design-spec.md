@@ -234,7 +234,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 
 ## 13. Host Integration
 
-- **Frontend:** windowed + fullscreen, integer-scaled framebuffer, optional CRT shader (host-side only), audio output via host audio API with ~10 ms buffer, configurable frame skip / warp mode for tests. *(Status: deferred — needs a display toolkit decision; the headless host delivers the testable substance: `--realtime`/`--warp` pacing with dynamic cycle budget, `--scale N` integer-scaled PPM output, `--audio FILE` dump. See DEVLOG §15.)*
+- **Frontend:** windowed + fullscreen, integer-scaled framebuffer, optional CRT shader (host-side only), audio output via host audio API with ~10 ms buffer, configurable frame skip / warp mode for tests. *(Status: delivered as an optional SDL2 host — DEVLOG §22: `make gui` -> `build/st-emu-sdl --gui`, resizable window with logical-size scaling, F11/Alt+Return fullscreen, 48 kHz audio decimated from the 2 MHz PSG clock, keyboard/mouse via IKBD, realtime pacing default with `--warp` override, `--frames N` for smoke tests. Still open: CRT shader, gamepad, keyboard map file; the Pascal host stays headless.)*
 - **Input:** keyboard map file, mouse capture, gamepad → joystick.
 - **Disk UI:** insert/eject floppy A/B and ACSI images at runtime (trigger TOS rescan via `0xFFFC02`? — via IKBD/TOS: emulate disk-change by toggling and letting TOS poll; simplest: send a key or use menu → TOS re-reads on next access; acceptable). *(Status: done headless — `fdc_eject_image()` + debugger REPL `disk`/`disk <a|b> <file>`/`eject <a|b>`; TOS re-reads on next access.)*
 - **Debugger (nice-to-have):** CPU disassembly, memory viewer, breakpoint on address/exception, MFP/Shifter register viewer, event log with cycle stamps. Save states (full machine snapshot to single file).
@@ -319,9 +319,10 @@ files still load). High-res mono 71 Hz output is delivered (DEVLOG §19:
 and precise WD1772 FDC timing with it (DEVLOG §20: 32 us/byte DRQ, 300 RPM
 rotational latency, seek/step and head-settle delays). EmuTOS 1.3 boots to
 a byte-identical AES desktop on both the C and Pascal implementations.
-Remaining open: the windowed/fullscreen GUI frontend with host audio
-(spec §13, needs a display toolkit decision), `.STX` copy protection
-(§17), and the TOS 1.00–1.06 ROM matrix (ROMs unavailable).
+Remaining open: `.STX` copy-protection features (§17; plain sector
+data containers delivered — DEVLOG §21), the TOS 1.00–1.06 ROM matrix
+(ROMs unavailable), and frontend extras (CRT shader, gamepad, keyboard
+map file — the SDL2 windowed frontend itself is delivered, DEVLOG §22).
 
 ## Appendix A: Clock frequencies (PAL)
 

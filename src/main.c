@@ -5,6 +5,9 @@
 #include "machine.h"
 #include "state.h"
 #include "host.h"
+#ifdef HAVE_SDL2
+#include "sdl_host.h"   /* gui/ — optional SDL2 frontend (make gui) */
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -16,7 +19,7 @@ static void usage(const char *p) {
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
         "          [--save-state FILE] [--load-state FILE] [--debug]\n"
         "          [--serial-tx FILE] [--serial-rx FILE] [--serial-loopback]\n"
-        "          [--realtime|--warp] [--scale N]\n"
+        "          [--realtime|--warp] [--scale N] [--gui]\n"
         "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n"
         "config file: key=value lines (# comments); keys match long options without '--'\n"
         "precedence: defaults < config file < command line\n", p);
@@ -127,7 +130,22 @@ int main(int argc, char **argv) {
     cpu_hz = m->machine_pal ? CPU_HZ_PAL : CPU_HZ_NTSC;
     frame_seconds = (double)machine_frame_cycles(m) / cpu_hz;
 
-    if (cfg.debug) {
+    if (cfg.gui) {
+#ifdef HAVE_SDL2
+        /* windowed frontend: runs until the window is closed, or
+           --frames N when given; paced to the video rate unless
+           --warp/--realtime was passed explicitly */
+        if (sdl_run(m, &cfg) != 0) {
+            machine_destroy(m);
+            return 1;
+        }
+#else
+        fprintf(stderr, "this binary was built without SDL2 support; "
+                        "rebuild with 'make gui' (needs SDL2 headers)\n");
+        machine_destroy(m);
+        return 1;
+#endif
+    } else if (cfg.debug) {
         dbg_repl(m);
     } else if (cfg.cycles > 0) {
         machine_run(m, cfg.cycles);

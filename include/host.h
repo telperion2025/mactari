@@ -31,6 +31,9 @@ typedef struct HostConfig {
     char     serial_rx[HOST_PATH_MAX];  /* file: appended bytes are fed to the ST */
     int      serial_loopback;           /* 1 = ST tx bytes loop back into its rx */
     int      debug;
+    int      gui;                   /* 1 = SDL2 windowed frontend (make gui) */
+    int      frames_set;            /* 1 if frames was given explicitly */
+    int      realtime_set;         /* 1 if realtime/warp was given explicitly */
     int      realtime;              /* 1 = paced to video rate, 0 = warp */
     int      scale;                 /* integer PPM upscale factor (1..HOST_MAX_SCALE) */
     uint64_t bench;

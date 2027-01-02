@@ -60,4 +60,30 @@ tests/demos/%.bin: tools/asm68k/examples/%.s
 clean:
 	rm -rf build
 
-.PHONY: all test demos clean
+# Optional SDL2 windowed frontend (gui/).  Not part of the default
+# build, `make test`, or CI — needs SDL2 development headers on the
+# host (pkg-config sdl2, or set SDL_CFLAGS/SDL_LIBS manually).
+#   make gui            -> build/st-emu-sdl
+#   ./build/st-emu-sdl --rom tos.img --gui
+SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
+SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null || echo -lSDL2)
+GUI_SRC    := $(wildcard gui/*.c)
+# GUI objects live in build/gui/ so the tools/*/Makefiles that wildcard
+# $(EMU_DIR)/build/*.o never pick them up.
+GUI_OBJ    := $(patsubst gui/%.c,build/gui/%.o,$(GUI_SRC))
+
+gui: build/st-emu-sdl
+
+build/st-emu-sdl: $(filter-out build/main.o,$(OBJ)) $(GUI_OBJ) build/gui/main.o
+	$(CC) $(CFLAGS) $(LDFLAGS_EXTRA) -o $@ $^ $(SDL_LIBS)
+
+build/gui/main.o: src/main.c | build/gui
+	$(CC) $(CFLAGS) -DHAVE_SDL2 -Igui $(SDL_CFLAGS) -c -o $@ $<
+
+build/gui/%.o: gui/%.c | build/gui
+	$(CC) $(CFLAGS) -Igui $(SDL_CFLAGS) -c -o $@ $<
+
+build/gui:
+	mkdir -p build/gui
+
+.PHONY: all test demos clean gui

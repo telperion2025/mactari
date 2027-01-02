@@ -699,3 +699,46 @@ rejection cases (truncated header, track image, fuzzy mask, fuzzy
 sector, RNF, CRC error, timing, size code, bad record size, no
 sectors). Pascal mirror in `st_fdc.pas` (named temp file like MSA) +
 `pascal/tests/test_fdc.pas`. All 12 C suites pass, goldens unchanged.
+
+## 22. SDL2 windowed frontend (--gui, optional `make gui`, C host only)
+
+Spec §13 frontend item is delivered as an optional SDL2 host. The toolkit
+decision is SDL2; the frontend lives in `gui/` (outside `src/`, so the
+default build, `make test` and CI never see SDL) and builds with
+`make gui` -> `build/st-emu-sdl` (pkg-config sdl2, or SDL_CFLAGS/
+SDL_LIBS overrides). `src/main.c` gains a `--gui` branch compiled only
+under `-DHAVE_SDL2`; headless binaries reject `--gui` with a pointer to
+`make gui`.
+
+- **Video**: resizable window (640x400 x `--scale`), streaming texture
+  of the shifter RGBA framebuffer (R,G,B,A bytes = ABGR8888 on
+  little-endian), logical-size scaling; F11 or Alt+Return toggles
+  fullscreen-desktop.
+- **Pacing**: the GUI defaults to realtime pacing via the existing
+  HostPacer unless `--warp`/`--realtime` was passed explicitly
+  (new `realtime_set` config flag); `--frames N` (new `frames_set`
+  flag) runs N frames then exits — which makes the frontend smoke-
+  testable headless.
+- **Audio**: PSG output (one sample per PSG clock = CPU/4 ~ 2 MHz) is
+  box-decimated to the device rate (48 kHz mono) and queued with
+  SDL_QueueAudio, dropping instead of building latency beyond ~250 ms;
+  a pre-existing `--audio FILE` hook is chained, not replaced.
+- **Input**: SDL scancodes mapped to Atari ST scancodes (table
+  anchored against EmuTOS bios/ikbd.c, Hatari keymap.c and the repo's
+  ikbd_key convention) -> `ikbd_key`; mouse motion/buttons ->
+  `ikbd_mouse_move`/`ikbd_mouse_button` (SDL left = ikbd button 0,
+  right = 1). Keypad and gamepad are not mapped yet.
+- **C host only**: the Pascal host stays headless (no Pascal SDL
+  bindings); like the debug event log, this is a host-side addition
+  with no emulator-core change and no save-state impact.
+
+**Verification** (SDL 2.30 headers + 2.32 runtime, dummy drivers):
+clean compile/link zero warnings; `SDL_VIDEODRIVER=dummy
+SDL_AUDIODRIVER=dummy ./build/st-emu-sdl --rom build/emutos.img --gui
+--warp --frames 1500 --ppm out.ppm` boots EmuTOS and its PPM is
+**byte-identical** to the headless `--frames 1500 --ppm` run (same
+240,384,266 cycles); mono `--mono` PPM also byte-identical; paced run
+of 60 frames takes 1.26 s wall (~50 Hz target); `--gui --audio FILE`
+raw dump byte-identical to headless; headless binary rejects `--gui`
+with the rebuild hint. Interactive input/fullscreen not exercisable
+headless.

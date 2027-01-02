@@ -18,6 +18,13 @@ jobs:
         run: make CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
       - name: Run emulator unit tests (C)
         run: make test CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+      - name: Build and smoke-test the optional SDL2 frontend
+        run: |
+          sudo apt-get update && sudo apt-get install -y libsdl2-dev
+          make gui CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/st-emu-sdl --rom build/emutos.img --gui --warp --frames 60 --ppm /tmp/gui.ppm
+          ./build/st-emu --rom build/emutos.img --frames 60 --ppm /tmp/headless.ppm
+          cmp /tmp/gui.ppm /tmp/headless.ppm
       - name: Build asm68k (C)
         run: make -C tools/asm68k CFLAGS="-std=gnu11 -O2 -Wall -Iinclude"
       - name: Run asm68k unit tests (C)
