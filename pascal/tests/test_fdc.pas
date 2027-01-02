@@ -289,7 +289,7 @@ begin
   stx_file_header(tf, 1);
   stx_complex_track(tf, 0, 0, 1, $5A, 0, 0, 0, 3);
   Close(tf);
-  Check(fdc_open_image(tm, 0, bad) = -1, 'stx size code rejected');
+  Check(fdc_open_image(tm, 0, bad) = -1, 'stx data shorter than size code rejected');
 
   Assign(tf, bad);
   Rewrite(tf, 1);
@@ -1469,6 +1469,250 @@ begin
   DeleteFile(stpath);
 end;
 
+{ ---- variable sector sizes: 128 << (ID_Size and 3) (DEVLOG §27) ---- }
+{ descriptor track with per-sector size codes; data offsets pack each
+  sector's 128 << (code and 3) bytes; optional fuzzy mask between the
+  descriptors and the data area }
+procedure stx_sized_track(var f: File; cyl, side, n: Integer;
+                          const codes, fills, sflags: array of Byte;
+                          const mask: array of Byte; mask_len: LongWord);
+var
+  data_len, rec_size, off, sz: LongWord;
+  buf: array[0..1023] of Byte;
+  i: Integer;
+  b: Byte;
+begin
+  data_len := 0; off := 0;
+  for i := 0 to n - 1 do
+    if (sflags[i] and STX_SECTOR_RNF) = 0 then
+      data_len := data_len + (LongWord(128) shl (codes[i] and 3));
+  rec_size := 16 + LongWord(n) * 16 + mask_len + data_len;
+  put32le(f, rec_size);
+  put32le(f, mask_len);
+  put16le(f, n);
+  put16le(f, 1);              { flags: sector descriptors }
+  put16le(f, 0);              { track length }
+  b := Byte(cyl or (side shl 7)); BlockWrite(f, b, 1);
+  b := 0; BlockWrite(f, b, 1);
+  for i := 0 to n - 1 do
+  begin
+    if (sflags[i] and STX_SECTOR_RNF) <> 0 then put32le(f, $DEADBEEF)
+    else put32le(f, off);
+    put16le(f, 0); put16le(f, 0);
+    b := Byte(cyl); BlockWrite(f, b, 1);
+    b := Byte(side); BlockWrite(f, b, 1);
+    b := Byte(i + 1); BlockWrite(f, b, 1);
+    b := codes[i]; BlockWrite(f, b, 1);
+    put16le(f, 0);
+    b := sflags[i]; BlockWrite(f, b, 1);
+    b := 0; BlockWrite(f, b, 1);
+    if (sflags[i] and STX_SECTOR_RNF) = 0 then
+      off := off + (LongWord(128) shl (codes[i] and 3));
+  end;
+  if mask_len <> 0 then BlockWrite(f, mask[0], mask_len);
+  for i := 0 to n - 1 do
+  begin
+    if (sflags[i] and STX_SECTOR_RNF) <> 0 then Continue;
+    sz := LongWord(128) shl (codes[i] and 3);
+    FillChar(buf[0], sz, fills[i]);
+    BlockWrite(f, buf[0], sz);
+  end;
+end;
+
+procedure clear_sent(m: PMachine; addr: LongWord; len: Integer);
+var
+  i: Integer;
+begin
+  for i := 0 to len - 1 do bus_write8(m, addr + LongWord(i), $EE);
+end;
+
+procedure test_stx_sectorsize;
+const
+  CODES4: array[0..3] of Byte = (0, 1, 2, 3);
+  FILLS4: array[0..3] of Byte = ($11, $22, $33, $44);
+  SFLAGS4: array[0..3] of Byte = (0, 0, 0, 0);
+  CODE1: array[0..0] of Byte = ($83); { high bits masked: and 3 -> 1024 }
+  FILL1: array[0..0] of Byte = ($55);
+  SFLAGS1: array[0..0] of Byte = (0);
+  CODES2: array[0..1] of Byte = (0, 2);
+  FILLS2: array[0..1] of Byte = ($AB, $CD);
+  SFLAGS2: array[0..1] of Byte = (STX_SECTOR_FUZZY, STX_SECTOR_FUZZY);
+var
+  m: PMachine;
+  tf: File;
+  i, k, next: Integer;
+  plain, timed: Double;
+  mask: array[0..639] of Byte;
+  buf: array[0..1023] of Byte;
+  b: Byte;
+  meta: PStxSectorMeta;
+  path: string;
+begin
+  path := '/tmp/test_fdc_size_pascal.stx';
+  FillChar(mask[0], 128, $0F);        { sector 1: low nibble stable }
+  FillChar(mask[128], 512, $F0);      { sector 2: high nibble stable }
+
+  Assign(tf, path);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 4);
+  stx_sized_track(tf, 0, 0, 4, CODES4, FILLS4, SFLAGS4, mask, 0);   { t0s0 }
+  stx_sized_track(tf, 1, 0, 1, CODE1, FILL1, SFLAGS1, mask, 0);     { t1s0 }
+  stx_sized_track(tf, 2, 0, 2, CODES2, FILLS2, SFLAGS2, mask, 640); { t2s0 }
+  { t3s0: one 128-byte sector with an 8-word timing table (word
+    $0100 -> ~2x slow blocks), record at track_data + max_end(128) }
+  put32le(tf, 16 + 16 + 128 + 4 + 16);
+  put32le(tf, 0);
+  put16le(tf, 1);
+  put16le(tf, 1);
+  put16le(tf, 0);
+  b := 3; BlockWrite(tf, b, 1);
+  b := 0; BlockWrite(tf, b, 1);
+  put32le(tf, 0);                 { data offset }
+  put16le(tf, 0); put16le(tf, 0);
+  b := 3; BlockWrite(tf, b, 1);
+  b := 0; BlockWrite(tf, b, 1);
+  b := 1; BlockWrite(tf, b, 1);
+  b := 0; BlockWrite(tf, b, 1);   { size code 0 }
+  put16le(tf, 0);
+  b := STX_SECTOR_TIMING; BlockWrite(tf, b, 1);
+  b := 0; BlockWrite(tf, b, 1);
+  FillChar(buf[0], 128, $66); BlockWrite(tf, buf[0], 128);
+  put16le(tf, 5); put16le(tf, 16); { timing descriptor: 8 words }
+  for i := 0 to 7 do
+  begin
+    b := $01; BlockWrite(tf, b, 1);
+    b := $00; BlockWrite(tf, b, 1);
+  end;
+  Close(tf);
+
+  m := machine_create(1, 512 * 1024);
+  bus_write32(m, 0, $8000);
+  bus_write32(m, 4, $1000);
+  bus_write16(m, $1000, $60FE); { bra.s * }
+  machine_reset(m);
+
+  Check(fdc_open_image(m, 0, path) = 0, 'size: open');
+  Check((m^.fdc.geom_spt[0] = 4) and (m^.fdc.geom_heads[0] = 1) and
+        (m^.fdc.geom_tracks[0] = 4), 'size: geometry');
+
+  { layout pass: per-slot offset+size in the decoded temp image
+    (slot idx = cyl*4 + sector-1; heads=1, spt=4) }
+  meta := m^.fdc.stx_meta[0];
+  Check((meta <> nil) and (m^.fdc.stx_meta_count[0] = 16), 'size: meta');
+  Check((meta[0].data_size = 128) and (meta[0].data_off = 0), 'size: slot0');
+  Check((meta[1].data_size = 256) and (meta[1].data_off = 128), 'size: slot1');
+  Check((meta[2].data_size = 512) and (meta[2].data_off = 384), 'size: slot2');
+  Check((meta[3].data_size = 1024) and (meta[3].data_off = 896), 'size: slot3');
+  Check((meta[4].data_size = 1024) and (meta[4].data_off = 1920), 'size: slot4');
+  Check(meta[4].id_size = $83, 'size: mastered code kept');
+  Check((meta[8].data_size = 128) and (meta[8].data_off = 4480), 'size: slot8');
+  Check((meta[9].data_size = 512) and (meta[9].data_off = 4608), 'size: slot9');
+  Check((meta[12].data_size = 128) and (meta[12].data_off = 6144), 'size: slot12');
+  { fuzzy mask consumed SectorSize bytes per fuzzy sector (Hatari) }
+  Check((meta[8].fuzzy_off = 0) and (meta[9].fuzzy_off = 128), 'size: fuzzy offs');
+  { timing table: 128/16 = 8 words for the 128-byte sector }
+  Check((m^.fdc.stx_timing_size[0] = 8) and (meta[12].timing_off = 0),
+    'size: timing words');
+
+  { reads transfer exactly the descriptor's size }
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 0, 1, $40);         { 128 bytes }
+  for i := 0 to 127 do
+    Check(bus_read8(m, $4000 + i) = $11, 'size: read 128');
+  Check(bus_read8(m, $4080) = $EE, 'size: read 128 len');
+  Check((m^.fdc.status and $38) = 0, 'size: read 128 status');
+  Check(m^.fdc.irq = 1, 'size: read 128 irq');
+
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 0, 2, $40);         { 256 bytes }
+  for i := 0 to 255 do
+    Check(bus_read8(m, $4000 + i) = $22, 'size: read 256');
+  Check(bus_read8(m, $4100) = $EE, 'size: read 256 len');
+  Check((m^.fdc.status and $38) = 0, 'size: read 256 status');
+
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 0, 3, $40);         { 512 bytes }
+  for i := 0 to 511 do
+    Check(bus_read8(m, $4000 + i) = $33, 'size: read 512');
+  Check(bus_read8(m, $4200) = $EE, 'size: read 512 len');
+  Check((m^.fdc.status and $38) = 0, 'size: read 512 status');
+
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 0, 4, $40);         { 1024 bytes }
+  for i := 0 to 1023 do
+    Check(bus_read8(m, $4000 + i) = $44, 'size: read 1024');
+  Check(bus_read8(m, $4400) = $EE, 'size: read 1024 len');
+  Check((m^.fdc.status and $38) = 0, 'size: read 1024 status');
+
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 1, 1, $40);         { t1s0: 1024 bytes }
+  for i := 0 to 1023 do
+    Check(bus_read8(m, $4000 + i) = $55, 'size: read t1');
+  Check(bus_read8(m, $4400) = $EE, 'size: read t1 len');
+  Check((m^.fdc.status and $38) = 0, 'size: read t1 status');
+
+  { fuzzy sectors: exact length + masked bits stable }
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 2, 1, $40);         { 128-byte fuzzy }
+  for i := 0 to 127 do
+    Check((bus_read8(m, $4000 + i) and $0F) = $0B, 'size: fuzzy 128');
+  Check(bus_read8(m, $4080) = $EE, 'size: fuzzy 128 len');
+  Check((m^.fdc.status and $38) = 0, 'size: fuzzy 128 status');
+
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 2, 2, $40);         { 512-byte fuzzy }
+  for i := 0 to 511 do
+    Check((bus_read8(m, $4000 + i) and $F0) = $C0, 'size: fuzzy 512');
+  Check(bus_read8(m, $4200) = $EE, 'size: fuzzy 512 len');
+  Check((m^.fdc.status and $38) = 0, 'size: fuzzy 512 status');
+
+  clear_sent(m, $4000, $1800);
+  fdc_read_sector(m, $01, 3, 1, $40);         { timing sector }
+  for i := 0 to 127 do
+    Check(bus_read8(m, $4000 + i) = $66, 'size: read timing');
+  Check(bus_read8(m, $4080) = $EE, 'size: read timing len');
+  Check((m^.fdc.status and $38) = 0, 'size: read timing status');
+
+  { READ ADDRESS returns the mastered size code of the next sector }
+  for k := 0 to 3 do
+  begin
+    clear_sent(m, $6000, 16);
+    fdc_type3(m, $01, 0, $C0, $60, 4000000);
+    Check(m^.fdc.irq = 1, 'size: readaddr irq');
+    next := m^.fdc.dma_next_sector;
+    Check((next >= 1) and (next <= 4), 'size: readaddr next');
+    Check(bus_read8(m, $6002) = next, 'size: readaddr sector');
+    Check(bus_read8(m, $6003) = CODES4[next - 1], 'size: readaddr code');
+  end;
+
+  { READ TRACK synthesis uses each sector's size (data at
+    120/350/708/1322, GAP5 padding from 2388) }
+  clear_sent(m, $6000, $2000);
+  fdc_type3(m, $01, 0, $E0, $60, 6000000);
+  Check(m^.fdc.irq = 1, 'size: readtrack irq');
+  Check(bus_read8(m, $6000 + 120) = $11, 'size: rt s1 a');
+  Check(bus_read8(m, $6000 + 247) = $11, 'size: rt s1 b');
+  Check(bus_read8(m, $6000 + 350) = $22, 'size: rt s2 a');
+  Check(bus_read8(m, $6000 + 605) = $22, 'size: rt s2 b');
+  Check(bus_read8(m, $6000 + 708) = $33, 'size: rt s3 a');
+  Check(bus_read8(m, $6000 + 1219) = $33, 'size: rt s3 b');
+  Check(bus_read8(m, $6000 + 1322) = $44, 'size: rt s4 a');
+  Check(bus_read8(m, $6000 + 2345) = $44, 'size: rt s4 b');
+  Check(bus_read8(m, $6000 + 2400) = $4E, 'size: rt pad a');
+  Check(bus_read8(m, $6000 + 6267) = $4E, 'size: rt pad b');
+
+  { variable bit rate scales with the sector size: the 128-byte
+    timing sector (word $0100) reads at ~2x the plain 128-byte rate }
+  plain := measure_read(m, $01, 0, 1, $60) / 128.0;
+  timed := measure_read(m, $01, 3, 1, $60) / 128.0;
+  Check((plain > 250.0) and (plain < 265.0), 'size: plain rate');
+  Check((timed / plain > 1.8) and (timed / plain < 2.2), 'size: timed rate');
+
+  Check(fdc_eject_image(m, 0) = 0, 'size: eject');
+  machine_destroy(m);
+  DeleteFile(path);
+end;
+
 begin
   path := '/tmp/test_fdc_pascal.st';
   FillChar(sector[0], 512, $5A);
@@ -1632,6 +1876,7 @@ begin
   test_stx_timing;
   test_precise_timing;
   test_fdc_gaps;
+  test_stx_sectorsize;
 
   machine_destroy(m);
   DeleteFile(path);
