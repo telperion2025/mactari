@@ -612,3 +612,44 @@ Live proof: `./build/st-emu --rom build/emutos.img --mono --frames 1500
 menu bar, drive icons) at a 71.47 Hz pacing target. Pascal mirror in
 `st_shifter.pas`/`st_mfp.pas`/`st_types.pas`/`st_emu.pas` +
 `pascal/tests/test_mono.pas` (added to EMU_TESTS).
+
+## 20. Precise WD1772 FDC timing (32 us/byte, rotational latency, seek/step)
+
+Spec §17 open item "precise FDC timing (index pulse, WD1772 DRQ
+timing)" is closed for the timing model itself (`.STX` container
+support remains open). The FDC now times like the real chip:
+
+- **Byte rate**: DRQ bytes shift at 32 us each (250 kbit/s) — 257 CPU
+  cycles PAL / 258 NTSC, replacing the legacy 8-cycle model. A 512-byte
+  sector transfer alone is ~131K cycles (was 4096).
+- **Rotational latency**: the disk spins at 300 RPM (200 ms/rev =
+  1,604,210 cycles PAL); sectors lie sequentially from the index pulse
+  and the phase free-runs from reset, so the first DRQ of a read waits
+  until the requested sector rotates under the head, plus a 40-byte
+  ID-field lead. A sequential full-track read (9 sectors) now takes
+  ~1 revolution like real hardware (measured 1,569,400 cycles).
+- **Type-I commands** (restore/seek/step) with media present: the track
+  register updates immediately but busy/IRQ wait for the head — step
+  rates 6/12/2/3 ms per track from command bits 0-1 (TOS seekrate
+  encoding), plus the 15 ms head settle when the v flag (bit 2) is set.
+  Empty drives keep the legacy instant completion, which protects the
+  no-floppy EmuTOS boot goldens.
+- **E flag** (bit 4) on type II/III commands adds the 15 ms
+  pre-execution delay before the first DRQ.
+- **Index pulse**: logged once per revolution as a debug event
+  (`DBG_EV_FDC_INDEX`, C only — Pascal has no debug event log).
+- **Force interrupt** (`$D0`) aborts a pending deferred type-I
+  completion as well as DMA.
+
+No save-state format change: the model reuses the already-serialized
+`byte_cycle`/`cmd_done_cycle`/`pending_cmd` fields (format stays v3).
+
+**Tests**: `tests/test_fdc.c` gained `test_precise_timing()` (7 checks:
+transfer floor, rotational latency ordering, E-flag delay, seek timing
+with immediate track update + deferred IRQ, verify-flag settle,
+empty-drive instant completion, index-pulse log count) and
+`tests/test_timing.c` now budgets the full-track read at the 32 us/byte
+floor (>= 1,184,256 cycles) with a ~9-revolution upper bound. Pascal
+mirror in `st_fdc.pas` + `pascal/tests/test_fdc.pas`/`test_timing.pas`
+(the index-pulse log check is C-only). All 12 C suites pass,
+`test_compat` 14/14 goldens unchanged, `emutos.img` md5 unchanged.

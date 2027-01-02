@@ -126,7 +126,8 @@ static void run_floppy_track(void) {
     bus_write32(m, 0, 0x8000);
     bus_write32(m, 4, 0x1000);
     /* NOP sled 0x1000..0x1FFFF: 4-cycle instructions so the FDC's
-       8 cycles/byte model is met exactly (max 1 byte per instruction) */
+       32 us/byte model (~257 cycles) is met exactly (max 1 byte per
+       instruction) */
     for (uint32_t a = 0x1000; a < 0x20000; a += 2) bus_write16(m, a, 0x4E71);
     machine_reset(m);
     CHECK(fdc_open_image(m, 0, path) == 0);
@@ -141,16 +142,20 @@ static void run_floppy_track(void) {
     for (int s = 1; s <= 9; s++) {
         fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, s);    /* sector */
         fdc_write(m, 0xFF8606, 0x80); fdc_write(m, 0xFF8604, 0x80); /* READ SECTOR */
-        uint64_t guard = m->cycles + 200000;
+        uint64_t guard = m->cycles + 3000000; /* up to 1 rev latency + transfer */
         while ((m->fdc.status & 0x01) && m->cycles < guard)
             machine_run(m, 128);
         CHECK((m->fdc.status & 0x01) == 0);
     }
     uint64_t total = m->cycles - t0;
-    printf("floppy full track (9 sectors): %llu cycles (budget 40000, model floor 36936)\n",
+    /* precise timing (DEVLOG §20): 9 sectors x 512 bytes at 32 us/byte
+       (257 cycles) = 1,184,256 cycles of transfer alone, plus rotational
+       latency — a sequential full-track read takes ~1 revolution
+       (1,604,210 cycles at 300 RPM), like real hardware */
+    printf("floppy full track (9 sectors): %llu cycles (32us/byte floor 1184256, ~1 rev = 1604210)\n",
            (unsigned long long)total);
-    CHECK(total >= 36000);   /* not faster than the 8 cycles/byte model */
-    CHECK(total <= 40000);   /* documented budget incl. detection slack */
+    CHECK(total >= 1184256);  /* not faster than the 32 us/byte model */
+    CHECK(total <= 20000000); /* upper bound: worst case ~9 revolutions */
 
     /* all 4608 bytes landed contiguously at $40000 */
     CHECK(bus_read8(m, 0x40000) == 0xA5);

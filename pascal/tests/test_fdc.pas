@@ -31,7 +31,116 @@ begin
   fdc_write(m, $FF8606, $82); fdc_write(m, $FF8604, Word(track));
   fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, Word(sector));
   fdc_write(m, $FF8606, $80); fdc_write(m, $FF8604, $80);
-  machine_run(m, 100000);
+  { precise timing: rotational latency up to one revolution (~1.6M
+    cycles) + 512 bytes at 32 us/byte (~257 cycles each) + slack }
+  machine_run(m, 3000000);
+end;
+
+{ ---- precise FDC timing (DEVLOG §20) ---- }
+{ issue a command and run until the FDC IRQ fires; returns cycles used }
+function cmd_wait_irq(m: PMachine; cmd: Byte; guard: QWord): QWord;
+var
+  t0: QWord;
+begin
+  m^.fdc.irq := 0;
+  fdc_write(m, $FF8606, $80);
+  fdc_write(m, $FF8604, cmd);
+  t0 := m^.cycles;
+  while (m^.fdc.irq = 0) and (m^.cycles - t0 < guard) do
+    machine_run(m, 256);
+  Result := m^.cycles - t0;
+end;
+
+procedure test_precise_timing;
+const
+  REV = 1604210; { 200 ms PAL }
+var
+  tpath: string;
+  tf: File;
+  tsector: array[0..511] of Byte;
+  tzero: array[0..511] of Byte;
+  ti: LongInt;
+  tm: PMachine;
+  t1, t9, t_seek, t_v, t_e, t_empty, t0: QWord;
+begin
+  tpath := '/tmp/test_fdc_timing_pascal.st';
+  FillChar(tsector[0], 512, $5A);
+  FillChar(tzero[0], 512, 0);
+  Assign(tf, tpath);
+  Rewrite(tf, 1);
+  for ti := 0 to 80 * 9 - 1 do
+  begin
+    if ti < 9 then BlockWrite(tf, tsector[0], 512)
+    else BlockWrite(tf, tzero[0], 512);
+  end;
+  Close(tf);
+
+  tm := machine_create(1, 512 * 1024);
+  bus_write32(tm, 0, $8000);
+  bus_write32(tm, 4, $1000);
+  bus_write16(tm, $1000, $60FE); { bra.s * }
+  machine_reset(tm);
+  Check(fdc_open_image(tm, 0, tpath) = 0, 'timing open image');
+  fdc_set_porta(tm, $01); { drive A side 0 }
+  fdc_write(tm, $FF8609, $00);
+  fdc_write(tm, $FF860B, $40);
+  fdc_write(tm, $FF860D, $00);
+  fdc_write(tm, $FF8606, $82); fdc_write(tm, $FF8604, 0); { track 0 }
+
+  { 1. 32 us/byte transfer floor: sector 1 near the index pulse.
+    512 bytes x 257 cycles = 131584 (old model: 4096). }
+  fdc_write(tm, $FF8606, $84); fdc_write(tm, $FF8604, 1);
+  t1 := cmd_wait_irq(tm, $80, 3000000);
+  Check(t1 >= QWord(512 * 257), 't1 transfer floor');
+  Check(t1 < QWord(REV div 2), 't1 no long wait');
+
+  { 2. rotational latency: sector 9 (target 8/9 rev) takes much longer }
+  fdc_write(tm, $FF8606, $84); fdc_write(tm, $FF8604, 9);
+  t9 := cmd_wait_irq(tm, $80, 4000000);
+  Check(t9 > t1 + QWord(REV div 2), 't9 rotational latency');
+  Check(t9 < QWord(2 * REV), 't9 under 2 revs');
+
+  { 3. E flag (bit 4) adds the 15 ms pre-execution delay }
+  fdc_write(tm, $FF8606, $84); fdc_write(tm, $FF8604, 1);
+  t_e := cmd_wait_irq(tm, $90, 4000000);
+  Check(t_e >= QWord(512 * 257 + 120000), 'E flag 15 ms pre-delay');
+
+  { 4. type-I seek timing with media: 10 tracks at rate 3 (3 ms) }
+  fdc_write(tm, $FF8606, $86); fdc_write(tm, $FF8604, 10); { data = 10 }
+  tm^.fdc.irq := 0;
+  fdc_write(tm, $FF8606, $80);
+  fdc_write(tm, $FF8604, $13); { seek, rate bits 3 = 3 ms/track }
+  Check(tm^.fdc.track = 10, 'seek track updates immediately');
+  Check(tm^.fdc.irq = 0, 'seek IRQ waits for the head');
+  t0 := tm^.cycles;
+  while (tm^.fdc.irq = 0) and (tm^.cycles - t0 < 1000000) do
+    machine_run(tm, 256);
+  t_seek := tm^.cycles - t0;
+  Check((t_seek >= QWord(200000)) and (t_seek <= QWord(300000)),
+    'seek 10 x 3 ms');
+
+  { 5. verify flag (bit 2) adds the 15 ms head settle }
+  fdc_write(tm, $FF8606, $86); fdc_write(tm, $FF8604, 11); { data = 11 }
+  tm^.fdc.irq := 0;
+  fdc_write(tm, $FF8606, $80);
+  fdc_write(tm, $FF8604, $17); { seek + verify, rate 3 }
+  t0 := tm^.cycles;
+  while (tm^.fdc.irq = 0) and (tm^.cycles - t0 < 1000000) do
+    machine_run(tm, 256);
+  t_v := tm^.cycles - t0;
+  Check((t_v >= QWord(120000)) and (t_v <= QWord(170000)),
+    'verify 1 x 3 ms + 15 ms');
+
+  { 6. no media: legacy instant completion (protects boot goldens) }
+  Check(fdc_eject_image(tm, 0) = 0, 'timing eject');
+  fdc_write(tm, $FF8606, $86); fdc_write(tm, $FF8604, 5);
+  t_empty := cmd_wait_irq(tm, $13, 100000);
+  Check(t_empty < QWord(10000), 'empty drive instant completion');
+
+  { 7. the index-pulse log check is C-only (Pascal has no debug log) }
+
+  machine_destroy(tm);
+  DeleteFile(tpath);
 end;
 
 var
@@ -67,7 +176,7 @@ begin
   m := machine_create(1, 512 * 1024);
   bus_write32(m, 0, $8000);
   bus_write32(m, 4, $1000);
-  bus_write16(m, $1000, $4E71);
+  bus_write16(m, $1000, $60FE); { bra.s * — spin while the FDC works }
   machine_reset(m);
   Check(fdc_open_image(m, 0, path) = 0, 'open image');
 
@@ -81,7 +190,7 @@ begin
   fdc_write(m, $FF860D, $00);                               { dma addr low }
   fdc_write(m, $FF8606, $80);                               { select cmd/status }
   fdc_write(m, $FF8604, $80); { READ SECTOR (single) }
-  machine_run(m, 100000);
+  machine_run(m, 3000000); { rotational latency + 512 bytes at 32 us/byte }
   Check(bus_read8(m, $4000) = $5A, 'byte0');
   Check(bus_read8(m, $4000 + 511) = $5A, 'byte511');
   Check(fd^.irq = 1, 'irq');
@@ -207,6 +316,8 @@ begin
   Check(fdc_open_image(m, 0, '/tmp/test_fdc_bad.msa') = -1, 'msa bad spt rejected');
   DeleteFile('/tmp/test_fdc_bad.msa');
   DeleteFile(mpath);
+
+  test_precise_timing;
 
   machine_destroy(m);
   DeleteFile(path);
