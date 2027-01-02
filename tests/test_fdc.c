@@ -187,7 +187,7 @@ static void test_stx(void) {
     fclose(f);
     CHECK(fdc_open_image(m, 0, bad) == -1);
 
-    f = fopen(bad, "wb");                       /* raw track image */
+    f = fopen(bad, "wb");                       /* raw image flag but no image header */
     stx_file_header(f, 1);
     put32le(f, 16); put32le(f, 0); put16le(f, 0); put16le(f, 0x40);
     put16le(f, 0); fputc(0, f); fputc(0, f);
@@ -442,6 +442,302 @@ static void test_stx_protection(void) {
 
     remove(path);
     machine_destroy(m);
+}
+
+/* ---- STX phase 2: raw track images + READ TRACK/READ ADDRESS (DEVLOG §24) ---- */
+struct raw_sector {
+    uint8_t id_track, id_head, id_sector, id_size;
+    uint16_t id_crc;
+    uint8_t flags, fill;
+};
+
+/* complex track with an optional raw MFM image between the descriptors
+ * and the sector data area (offsets relative to the end of the image,
+ * Hatari pSectorsImageData).  flags: bit0 descriptors, 0x40 image,
+ * 0x80 image preceded by a sync-position word. */
+static void stx_raw_track(FILE *f, int cyl, int side, int n,
+                          const struct raw_sector *sec,
+                          uint16_t mfm_size, uint16_t flags,
+                          const uint8_t *image, uint16_t image_len,
+                          uint16_t sync_pos) {
+    uint32_t data_len = 0, rec_size, off = 0;
+    uint16_t hdr = (flags & 0x80) ? 4 : 2;
+    int i;
+    for (i = 0; i < n; i++)
+        if (!(sec[i].flags & STX_SECTOR_RNF)) data_len += 512;
+    rec_size = 16 + (uint32_t)n * 16 + ((flags & 0x40) ? hdr + image_len : 0) + data_len;
+    put32le(f, rec_size);
+    put32le(f, 0);              /* fuzzy mask */
+    put16le(f, (uint16_t)n);
+    put16le(f, flags);
+    put16le(f, mfm_size);
+    fputc(cyl | (side << 7), f);
+    fputc(0, f);
+    for (i = 0; i < n; i++) {
+        put32le(f, (sec[i].flags & STX_SECTOR_RNF) ? 0xDEADBEEFu : off);
+        put16le(f, 100);        /* bit position */
+        put16le(f, 0);          /* read time */
+        fputc(sec[i].id_track, f); fputc(sec[i].id_head, f);
+        fputc(sec[i].id_sector, f); fputc(sec[i].id_size, f);
+        fputc((uint8_t)(sec[i].id_crc >> 8), f);
+        fputc((uint8_t)(sec[i].id_crc & 0xFF), f);
+        fputc(sec[i].flags, f); fputc(0, f);
+        if (!(sec[i].flags & STX_SECTOR_RNF)) off += 512;
+    }
+    if (flags & 0x40) {
+        if (flags & 0x80) put16le(f, sync_pos);
+        put16le(f, image_len);
+        if (image_len) fwrite(image, 1, image_len, f);
+    }
+    for (i = 0; i < n; i++) {
+        uint8_t buf[512];
+        if (sec[i].flags & STX_SECTOR_RNF) continue;
+        memset(buf, sec[i].fill, 512);
+        fwrite(buf, 1, 512, f);
+    }
+}
+
+/* issue a type-III command with a DMA destination; returns cycles used */
+static uint64_t fdc_type3(Machine *m, int porta, int track, uint8_t cmd,
+                          int dma_mid, uint64_t guard) {
+    uint64_t t0;
+    fdc_set_porta(m, porta);
+    fdc_write(m, 0xFF8609, 0x00);
+    fdc_write(m, 0xFF860B, dma_mid);
+    fdc_write(m, 0xFF860D, 0x00);
+    fdc_write(m, 0xFF8606, 0x82); fdc_write(m, 0xFF8604, track);
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, 1);
+    m->fdc.irq = 0;
+    fdc_write(m, 0xFF8606, 0x80);
+    fdc_write(m, 0xFF8604, cmd);
+    t0 = m->cycles;
+    while (!m->fdc.irq && m->cycles - t0 < guard)
+        machine_run(m, 256);
+    return m->cycles - t0;
+}
+
+static uint16_t test_crc16(uint16_t crc, uint8_t b) {
+    int i;
+    crc ^= (uint16_t)b << 8;
+    for (i = 0; i < 8; i++)
+        crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021)
+                             : (uint16_t)(crc << 1);
+    return crc;
+}
+
+static void test_stx_rawtrack(void) {
+    const char *path = "/tmp/test_fdc_raw.stx";
+    const char *simp = "/tmp/test_fdc_raw_simple.stx";
+    const char *bad = "/tmp/test_fdc_raw_bad.stx";
+    Machine *m;
+    FILE *f;
+    int i;
+    uint8_t img64[64], img32[32], img16[16];
+    struct raw_sector s00[2] = {
+        /* mastered ID track/head deliberately disagree with the record */
+        { 5, 1, 1, 2, 0xBEEF, 0, 0x5A },
+        { 0, 0, 2, 2, 0x1234, STX_SECTOR_CRC, 0xC3 },
+    };
+    struct raw_sector s01[2] = {
+        { 0, 1, 1, 2, 0x7777, 0, 0x77 },
+        { 0, 1, 2, 2, 0x8888, STX_SECTOR_RNF | STX_SECTOR_CRC, 0x00 },
+    };
+    struct raw_sector s10[1] = {
+        { 1, 0, 1, 2, 0xCAFE, 0, 0x99 },
+    };
+
+    for (i = 0; i < 64; i++) img64[i] = (uint8_t)i;
+    for (i = 0; i < 32; i++) img32[i] = (uint8_t)(0xA0 + i);
+    for (i = 0; i < 16; i++) img16[i] = (uint8_t)(0xB0 + i);
+
+    /* CRC algorithm ground truth: CRC-16/CCITT-FALSE check vector */
+    {
+        uint16_t crc = 0xFFFF;
+        const char *v = "123456789";
+        for (i = 0; i < 9; i++) crc = test_crc16(crc, (uint8_t)v[i]);
+        CHECK(crc == 0x29B1);
+    }
+
+    f = fopen(path, "wb");
+    stx_file_header(f, 4);
+    stx_raw_track(f, 0, 0, 2, s00, 6268, 0x41, img64, 64, 0);   /* image */
+    stx_raw_track(f, 0, 1, 2, s01, 6268, 0xC1, img32, 32, 7);   /* image+sync */
+    stx_raw_track(f, 1, 0, 1, s10, 700, 0x01, NULL, 0, 0);      /* no image */
+    stx_raw_track(f, 2, 0, 0, NULL, 0, 0x40, img16, 16, 0);     /* image only */
+    fclose(f);
+
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * */
+    machine_reset(m);
+
+    CHECK(fdc_open_image(m, 0, path) == 0);
+    CHECK(m->fdc.geom_spt[0] == 2 && m->fdc.geom_heads[0] == 2 &&
+          m->fdc.geom_tracks[0] == 3);
+    CHECK(m->fdc.stx_raw[0] != NULL && m->fdc.stx_raw_count[0] == 6);
+    CHECK(m->fdc.stx_raw[0][0].raw_size == 64 && m->fdc.stx_raw[0][0].sync_pos == 0);
+    CHECK(m->fdc.stx_raw[0][1].raw_size == 32 && m->fdc.stx_raw[0][1].sync_pos == 7);
+    CHECK(m->fdc.stx_raw[0][2].raw_off == STX_RAW_NONE &&
+          m->fdc.stx_raw[0][2].mfm_size == 700);
+    CHECK(m->fdc.stx_raw[0][4].raw_size == 16);
+
+    /* sector reads: data lives after the raw image */
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x5A);
+    CHECK((m->fdc.status & 0x38) == 0);
+    fdc_read_sector(m, 0x01, 0, 2, 0x42);
+    CHECK(bus_read8(m, 0x4200) == 0xC3);
+    CHECK((m->fdc.status & STX_SECTOR_CRC) != 0);
+    fdc_read_sector(m, 0x00, 0, 1, 0x44);   /* side 1 */
+    CHECK(bus_read8(m, 0x4400) == 0x77);
+
+    /* READ TRACK t0s0: streams the 64 raw image bytes exactly */
+    for (i = 0; i < 128; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x01, 0, 0xE0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    for (i = 0; i < 64; i++)
+        if (bus_read8(m, 0x6000 + i) != (uint8_t)i) { CHECK(0); break; }
+    CHECK(bus_read8(m, 0x6000 + 64) == 0xEE); /* exactly 64 bytes */
+
+    /* READ TRACK t0s1 (image + sync word): 32 bytes */
+    for (i = 0; i < 64; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x00, 0, 0xE0, 0x60, 4000000);
+    for (i = 0; i < 32; i++)
+        if (bus_read8(m, 0x6000 + i) != (uint8_t)(0xA0 + i)) { CHECK(0); break; }
+    CHECK(bus_read8(m, 0x6000 + 32) == 0xEE);
+
+    /* READ TRACK t2s0 (image-only track): 16 bytes */
+    for (i = 0; i < 32; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x01, 2, 0xE0, 0x60, 4000000);
+    for (i = 0; i < 16; i++)
+        if (bus_read8(m, 0x6000 + i) != (uint8_t)(0xB0 + i)) { CHECK(0); break; }
+    CHECK(bus_read8(m, 0x6000 + 16) == 0xEE);
+
+    /* READ TRACK t1s0 (no image): synthesized standard track, mfm 700 */
+    for (i = 0; i < 720; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x01, 1, 0xE0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    for (i = 0; i < 60; i++)
+        if (bus_read8(m, 0x6000 + i) != 0x4E) { CHECK(0); break; }   /* GAP1 */
+    for (i = 60; i < 72; i++)
+        if (bus_read8(m, 0x6000 + i) != 0x00) { CHECK(0); break; }   /* GAP2 */
+    CHECK(bus_read8(m, 0x6000 + 72) == 0xA1 && bus_read8(m, 0x6000 + 75) == 0xFE);
+    /* mastered ID field + stored ID CRC */
+    CHECK(bus_read8(m, 0x6000 + 76) == 1 && bus_read8(m, 0x6000 + 77) == 0 &&
+          bus_read8(m, 0x6000 + 78) == 1 && bus_read8(m, 0x6000 + 79) == 2);
+    CHECK(bus_read8(m, 0x6000 + 80) == 0xCA && bus_read8(m, 0x6000 + 81) == 0xFE);
+    CHECK(bus_read8(m, 0x6000 + 116) == 0xA1 && bus_read8(m, 0x6000 + 119) == 0xFB);
+    for (i = 120; i < 632; i++)
+        if (bus_read8(m, 0x6000 + i) != 0x99) { CHECK(0); break; }   /* data */
+    /* data CRC over A1 A1 A1 FB + 512 x 0x99 */
+    {
+        uint16_t crc = 0xFFFF;
+        int j;
+        for (j = 0; j < 3; j++) crc = test_crc16(crc, 0xA1);
+        crc = test_crc16(crc, 0xFB);
+        for (j = 0; j < 512; j++) crc = test_crc16(crc, 0x99);
+        CHECK(bus_read8(m, 0x6000 + 632) == (uint8_t)(crc >> 8));
+        CHECK(bus_read8(m, 0x6000 + 633) == (uint8_t)(crc & 0xFF));
+    }
+    for (i = 634; i < 700; i++)
+        if (bus_read8(m, 0x6000 + i) != 0x4E) { CHECK(0); break; }   /* GAP4+5 */
+    CHECK(bus_read8(m, 0x6000 + 700) == 0xEE); /* exactly 700 bytes */
+
+    /* READ ADDRESS t0s0: 6 mastered ID bytes of the next sector */
+    for (i = 0; i < 16; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x01, 0, 0xC0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    CHECK(bus_read8(m, 0x6000 + 6) == 0xEE); /* exactly 6 bytes */
+    if (m->fdc.dma_next_sector == 1) {
+        CHECK(bus_read8(m, 0x6000) == 5 && bus_read8(m, 0x6001) == 1 &&
+              bus_read8(m, 0x6002) == 1 && bus_read8(m, 0x6003) == 2);
+        CHECK(bus_read8(m, 0x6004) == 0xBE && bus_read8(m, 0x6005) == 0xEF);
+        CHECK((m->fdc.status & STX_SECTOR_CRC) == 0);
+    } else {
+        CHECK(m->fdc.dma_next_sector == 2);
+        CHECK(bus_read8(m, 0x6000) == 0 && bus_read8(m, 0x6001) == 0 &&
+              bus_read8(m, 0x6002) == 2 && bus_read8(m, 0x6003) == 2);
+        CHECK(bus_read8(m, 0x6004) == 0x12 && bus_read8(m, 0x6005) == 0x34);
+        CHECK((m->fdc.status & STX_SECTOR_CRC) != 0); /* sector 2 has CRC flag */
+    }
+
+    /* READ ADDRESS t0s1: RNF+CRC ID field reports the CRC error bit */
+    fdc_type3(m, 0x00, 0, 0xC0, 0x60, 4000000);
+    if (m->fdc.dma_next_sector == 2)
+        CHECK((m->fdc.status & STX_SECTOR_CRC) != 0);
+    else
+        CHECK(m->fdc.dma_next_sector == 1 && (m->fdc.status & 0x38) == 0);
+
+    /* state round-trip: raw track index rebuilt from img_name on load */
+    CHECK(machine_save_state(m, "/tmp/test_fdc_raw.stst") == 0);
+    {
+        Machine *m2 = machine_create(1, 512 * 1024);
+        CHECK(machine_load_state(m2, "/tmp/test_fdc_raw.stst") == 0);
+        CHECK(m2->fdc.stx_raw[0] != NULL && m2->fdc.stx_raw[0][0].raw_size == 64);
+        for (i = 0; i < 80; i++) bus_write8(m2, 0x6000 + i, 0xEE);
+        fdc_type3(m2, 0x01, 0, 0xE0, 0x60, 4000000);
+        for (i = 0; i < 64; i++)
+            if (bus_read8(m2, 0x6000 + i) != (uint8_t)i) { CHECK(0); break; }
+        machine_destroy(m2);
+    }
+    remove("/tmp/test_fdc_raw.stst");
+
+    CHECK(fdc_eject_image(m, 0) == 0);
+    CHECK(m->fdc.stx_raw[0] == NULL && m->fdc.stx_track_blob[0] == NULL);
+    machine_destroy(m);
+    remove(path);
+
+    /* READ ADDRESS on a descriptor-less (simple) track: physical ID
+     * field with a computed CRC */
+    f = fopen(simp, "wb");
+    stx_file_header(f, 1);
+    stx_simple_track(f, 0, 0, 1, 0x55);
+    fclose(f);
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE);
+    machine_reset(m);
+    CHECK(fdc_open_image(m, 0, simp) == 0);
+    for (i = 0; i < 16; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x01, 0, 0xC0, 0x60, 4000000);
+    CHECK(bus_read8(m, 0x6000) == 0 && bus_read8(m, 0x6001) == 0 &&
+          bus_read8(m, 0x6002) == 1 && bus_read8(m, 0x6003) == 2);
+    {
+        uint16_t crc = 0xFFFF;
+        int j;
+        uint8_t id[4] = { 0, 0, 1, 2 };
+        for (j = 0; j < 3; j++) crc = test_crc16(crc, 0xA1);
+        crc = test_crc16(crc, 0xFE);
+        for (j = 0; j < 4; j++) crc = test_crc16(crc, id[j]);
+        CHECK(bus_read8(m, 0x6004) == (uint8_t)(crc >> 8));
+        CHECK(bus_read8(m, 0x6005) == (uint8_t)(crc & 0xFF));
+    }
+    machine_destroy(m);
+    remove(simp);
+
+    /* an image whose size word exceeds its record is corrupt */
+    f = fopen(bad, "wb");
+    stx_file_header(f, 1);
+    put32le(f, 16 + 16 + 2 + 4);   /* record: header + 1 descr + hdr + 4 */
+    put32le(f, 0);
+    put16le(f, 1);
+    put16le(f, 0x41);              /* descriptors + image */
+    put16le(f, 0);
+    fputc(0, f); fputc(0, f);
+    put32le(f, 0);                 /* data offset */
+    put16le(f, 0); put16le(f, 0);
+    fputc(0, f); fputc(0, f); fputc(1, f); fputc(2, f);
+    put16le(f, 0);
+    fputc(0, f); fputc(0, f);
+    put16le(f, 100);               /* image size far beyond the record */
+    { uint8_t b[4] = { 1, 2, 3, 4 }; fwrite(b, 1, 4, f); }
+    fclose(f);
+    m = machine_create(1, 512 * 1024);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+    machine_destroy(m);
+    remove(bad);
 }
 
 static void test_precise_timing(void) {
@@ -704,6 +1000,7 @@ int main(void) {
 
     test_stx();
     test_stx_protection();
+    test_stx_rawtrack();
     test_precise_timing();
 
     machine_destroy(m);
