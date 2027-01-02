@@ -280,6 +280,7 @@ static int stx_open(Machine *m, int drive, const char *path) {
     int any_meta = 0, saw_descr = 0, saw_raw = 0, saw_rev0_timing = 0;
     uint32_t fuzzy_needed = 0;   /* mask bytes consumed by fuzzy sectors */
     uint32_t fuzzy_total = 0;    /* mask bytes present in the file */
+    uint32_t stx_layout_total = 0; /* decoded temp-image bytes (layout pass) */
     uint32_t raw_total = 0;      /* raw track image bytes present in the file */
     uint32_t timing_words_total = 0; /* rev-2 timing table words in the file */
     uint32_t default_timing_off = 0; /* word offset of the shared rev-0 table */
@@ -374,14 +375,14 @@ static int stx_open(Machine *m, int drive, const char *path) {
                     continue;
                 }
                 {
+                    /* Hatari: SectorSize = 128 << (ID_Size & 3); high
+                       bits of the size code are masked off (warning only
+                       there, silent here) */
+                    uint32_t ssize = 128u << (scode & 3);
                     uint32_t doff = stx_u32(d);
-                    if (doff + ST_SECTOR > max_end) max_end = doff + ST_SECTOR;
-                }
-                if (sflags & STX_SECTOR_TIMING) track_timing_words += ST_SECTOR / 16;
-                if (scode != 2) {
-                    fprintf(stderr, "stx: track %d side %d sector %d: size code %d not supported (need 512-byte sectors)\n",
-                            cyl, side, snum, scode);
-                    goto done;
+                    if (doff + ssize > max_end) max_end = doff + ssize;
+                    if (sflags & STX_SECTOR_TIMING) track_timing_words += ssize / 16;
+                    if (sflags & STX_SECTOR_FUZZY) fuzzy_needed += ssize;
                 }
                 if (snum < 1 || snum > 32) {
                     fprintf(stderr, "stx: track %d side %d: bad sector number %d\n",
@@ -391,7 +392,6 @@ static int stx_open(Machine *m, int drive, const char *path) {
                 if (snum > spt) spt = snum;
                 if (sflags & (STX_SECTOR_CRC | STX_SECTOR_DELETED | STX_SECTOR_FUZZY))
                     any_meta = 1;
-                if (sflags & STX_SECTOR_FUZZY) fuzzy_needed += ST_SECTOR;
                 }
             }
             if (track_timing_words) {
@@ -477,15 +477,60 @@ static int stx_open(Machine *m, int drive, const char *path) {
         }
     }
 
+    /* sector-size layout (DEVLOG §27): when any descriptor exists every
+     * slot gets an explicit offset+size in the decoded temp image so
+     * variable-size sectors pack correctly; slots without a descriptor
+     * keep 512-byte zero fill. Without descriptors the fixed .ST formula
+     * applies (all simple tracks are 512-byte). */
+    {
+        uint32_t layout_total = (uint32_t)tracks * (uint32_t)heads *
+                                (uint32_t)spt * ST_SECTOR;
+        if (f->stx_meta[drive]) {
+            uint32_t run = 0, i;
+            int s;
+            p = 16;
+            for (i = 0; i < f->stx_meta_count[drive]; i++)
+                f->stx_meta[drive][i].data_size = ST_SECTOR;
+            for (t = 0; t < track_count; t++) {
+                uint32_t rec_size = stx_u32(buf + p);
+                uint16_t sector_count = stx_u16(buf + p + 8);
+                uint16_t flags = stx_u16(buf + p + 10);
+                int cyl = buf[p + 14] & 0x7F;
+                int side = buf[p + 14] >> 7;
+                if (flags & STX_TRACK_SECTORS)
+                    for (s = 0; s < sector_count; s++) {
+                        const uint8_t *d = buf + p + 16 + s * 16;
+                        uint32_t idx;
+                        if ((d[14] & STX_SECTOR_RNF) || d[10] < 1 || d[10] > spt)
+                            continue;
+                        idx = ((uint32_t)(cyl * heads + side) * (uint32_t)spt
+                               + (uint32_t)(d[10] - 1));
+                        if (idx < f->stx_meta_count[drive])
+                            f->stx_meta[drive][idx].data_size =
+                                (uint16_t)(128u << (d[11] & 3));
+                    }
+                p += rec_size;
+            }
+            for (i = 0; i < f->stx_meta_count[drive]; i++) {
+                f->stx_meta[drive][i].data_off = run;
+                run += f->stx_meta[drive][i].data_size;
+            }
+            layout_total = run;
+        }
+        stx_layout_total = layout_total;
+    }
+
     /* pass 2: decode into a tmpfile in absolute .ST layout */
     out = tmpfile();
     if (!out) goto done;
     {
-        uint8_t zero[512] = { 0 };
-        long total = (long)tracks * heads * spt * ST_SECTOR;
+        uint8_t zero[ST_SECTOR] = { 0 };
+        long total = (long)stx_layout_total;
         long i;
-        for (i = 0; i < total / ST_SECTOR; i++)
-            if (fwrite(zero, 1, ST_SECTOR, out) != ST_SECTOR) goto done;
+        for (i = 0; i < total; i += ST_SECTOR) {
+            long chunk = total - i < ST_SECTOR ? total - i : ST_SECTOR;
+            if (fwrite(zero, 1, (size_t)chunk, out) != (size_t)chunk) goto done;
+        }
     }
     {
         uint32_t fuzzy_base = 0;  /* blob offset of this track's mask record */
@@ -547,6 +592,8 @@ static int stx_open(Machine *m, int drive, const char *path) {
                     int snum = d[10];
                     StxSectorMeta *meta = NULL;
                     uint32_t off;
+                    uint32_t ssize = 128u << (d[11] & 3);
+                    uint32_t copy;
                     size_t src;
                     long dest;
                     if (f->stx_meta[drive] && snum >= 1 && snum <= spt) {
@@ -576,26 +623,34 @@ static int stx_open(Machine *m, int drive, const char *path) {
                                sector, in descriptor order (Hatari) */
                             meta->flags |= STX_SECTOR_FUZZY;
                             meta->fuzzy_off = fuzzy_base + fuzzy_cur;
-                            fuzzy_cur += ST_SECTOR;
+                            fuzzy_cur += ssize;
                         }
                     }
                     off = stx_u32(d);
-                    if (off + ST_SECTOR > max_end) max_end = off + ST_SECTOR;
-                    if (sflags & STX_SECTOR_TIMING) track_timing_words += ST_SECTOR / 16;
+                    if (off + ssize > max_end) max_end = off + ssize;
+                    if (sflags & STX_SECTOR_TIMING) track_timing_words += ssize / 16;
                     src = data_area + off;
-                    dest = ((long)(cyl * heads + side) * spt + (snum - 1)) * ST_SECTOR;
-                    if (src + ST_SECTOR > p + rec_size) {
+                    copy = meta ? meta->data_size : ssize;
+                    dest = meta ? (long)meta->data_off
+                                : ((long)(cyl * heads + side) * spt + (snum - 1)) * ST_SECTOR;
+                    if (src + copy > p + rec_size) {
                         fprintf(stderr, "stx: track %d side %d sector %d: data outside record\n",
                                 cyl, side, snum);
                         goto done;
                     }
                     if (fseek(out, dest, SEEK_SET) != 0 ||
-                        fwrite(buf + src, 1, ST_SECTOR, out) != ST_SECTOR) goto done;
+                        fwrite(buf + src, 1, copy, out) != copy) goto done;
                 }
             } else {
                 for (s = 0; s < sector_count; s++) {
                     size_t src = p + 16 + (size_t)s * ST_SECTOR;
                     long dest = ((long)(cyl * heads + side) * spt + s) * ST_SECTOR;
+                    if (f->stx_meta[drive]) {
+                        uint32_t idx = (uint32_t)(cyl * heads + side) *
+                                       (uint32_t)spt + (uint32_t)s;
+                        if (idx < f->stx_meta_count[drive])
+                            dest = (long)f->stx_meta[drive][idx].data_off;
+                    }
                     if (fseek(out, dest, SEEK_SET) != 0 ||
                         fwrite(buf + src, 1, ST_SECTOR, out) != ST_SECTOR) goto done;
                 }
@@ -633,7 +688,7 @@ static int stx_open(Machine *m, int drive, const char *path) {
                     }
                     if (meta) {
                         meta->timing_off = tbase;
-                        tbase += ST_SECTOR / 16;
+                        tbase += (128u << (d[11] & 3)) / 16;
                     }
                 }
             }
@@ -769,8 +824,19 @@ static void fdc_complete_cmd(Machine *m) {
 }
 
 static long sector_offset(Fdc *f, int drive) {
-    long off = ((long)f->track * f->geom_heads[drive] + f->cur_side) * f->geom_spt[drive] + (f->sector - 1);
+    StxSectorMeta *meta = stx_meta_find(f, drive, f->track, f->cur_side, f->sector);
+    long off;
+    if (meta && meta->data_size) return (long)meta->data_off;
+    off = ((long)f->track * f->geom_heads[drive] + f->cur_side) * f->geom_spt[drive] + (f->sector - 1);
     return off * ST_SECTOR;
+}
+
+/* size in bytes of the current sector: the STX descriptor's
+ * 128 << (ID_Size & 3) when the drive has an STX layout, else 512 */
+static uint32_t fdc_sector_size(Fdc *f, int drive) {
+    StxSectorMeta *meta = stx_meta_find(f, drive, f->track, f->cur_side, f->sector);
+    if (meta && meta->data_size) return meta->data_size;
+    return ST_SECTOR;
 }
 
 /* ---- raw track images + READ TRACK / READ ADDRESS (DEVLOG §24) ---- */
@@ -857,14 +923,19 @@ static uint8_t fdc_track_byte(Machine *m, uint32_t pos) {
     for (s = 1; s <= spt; s++) {
         uint8_t id[6];
         long off = ((long)f->track * f->geom_heads[f->cur_drive] + f->cur_side) * spt + (s - 1);
+        long data_off = off * ST_SECTOR;
+        uint32_t ssize = ST_SECTOR;
+        StxSectorMeta *meta = stx_meta_find(f, f->cur_drive, f->track, f->cur_side, s);
         if (ti && ti->has_descr) {
             /* synthesize only sectors that actually have a descriptor
              * (Hatari iterates the track's real sectors) */
-            StxSectorMeta *m2 = stx_meta_find(f, f->cur_drive, f->track,
-                                              f->cur_side, s);
-            if (!m2 || !m2->id_valid) continue;
+            if (!meta || !meta->id_valid) continue;
         }
-        if (p + 614 >= total) break; /* sector would not fit: pad (Hatari) */
+        if (meta && meta->data_size) { /* variable sector size (DEVLOG §27) */
+            ssize = meta->data_size;
+            data_off = (long)meta->data_off;
+        }
+        if (p + 102 + ssize >= total) break; /* sector would not fit: pad (Hatari) */
         if (pos < p + FDC_GAP2) return 0x00;
         p += FDC_GAP2;
         if (pos < p + 4) return (pos - p < 3) ? 0xA1 : 0xFE;
@@ -878,23 +949,23 @@ static uint8_t fdc_track_byte(Machine *m, uint32_t pos) {
         p += FDC_GAP3B;
         if (pos < p + 4) return (pos - p < 3) ? 0xA1 : 0xFB;
         p += 4;
-        if (pos < p + ST_SECTOR) {
+        if (pos < p + ssize) {
             uint8_t b = 0;
             if (f->img[f->cur_drive] &&
-                fseek(f->img[f->cur_drive], off * ST_SECTOR + (long)(pos - p), SEEK_SET) == 0)
+                fseek(f->img[f->cur_drive], data_off + (long)(pos - p), SEEK_SET) == 0)
                 if (fread(&b, 1, 1, f->img[f->cur_drive]) != 1) b = 0;
             return b;
         }
-        p += ST_SECTOR;
+        p += ssize;
         if (pos < p + 2) {
             uint16_t crc = 0xFFFF;
             int i;
             for (i = 0; i < 3; i++) crc = fdc_crc16_update(crc, 0xA1);
             crc = fdc_crc16_update(crc, 0xFB);
-            for (i = 0; i < ST_SECTOR; i++) {
+            for (i = 0; i < (int)ssize; i++) {
                 uint8_t b = 0;
                 if (f->img[f->cur_drive] &&
-                    fseek(f->img[f->cur_drive], off * ST_SECTOR + i, SEEK_SET) == 0)
+                    fseek(f->img[f->cur_drive], data_off + i, SEEK_SET) == 0)
                     if (fread(&b, 1, 1, f->img[f->cur_drive]) != 1) b = 0;
                 crc = fdc_crc16_update(crc, b);
             }
@@ -946,7 +1017,8 @@ static uint64_t fdc_sector_byte_delay(Machine *m, uint32_t idx) {
     StxSectorMeta *meta;
     uint32_t delay_fdc;
     uint64_t cpu;
-    if (idx >= ST_SECTOR) return fdc_byte_cycles(m);
+    uint32_t ssize = fdc_sector_size(f, f->cur_drive);
+    if (idx >= ssize) return fdc_byte_cycles(m);
     meta = stx_meta_find(f, f->cur_drive, f->track, f->cur_side, f->sector);
     if (meta && meta->timing_off != STX_NO_TIMING &&
         meta->timing_off + (idx >> 4) < f->stx_timing_size[f->cur_drive]) {
@@ -956,7 +1028,10 @@ static uint64_t fdc_sector_byte_delay(Machine *m, uint32_t idx) {
         delay_fdc = rint_shr(b * (w + 1), 4) - rint_shr(b * w, 4);
     } else if (meta && meta->read_time) {
         uint32_t total = (uint32_t)meta->read_time * 8; /* us -> FDC cycles at 8 MHz */
-        delay_fdc = rint_shr(total * (idx + 1), 9) - rint_shr(total * idx, 9);
+        uint32_t shift = 0;
+        while ((1u << shift) < ssize) shift++; /* sizes are powers of two */
+        delay_fdc = rint_shr(total * (idx + 1), shift) -
+                    rint_shr(total * idx, shift);
     } else {
         return fdc_byte_cycles(m);
     }
@@ -1077,7 +1152,7 @@ static void fdc_do_read_sector(Machine *m) {
     if (meta)
         f->status |= (uint8_t)(meta->flags & (STX_SECTOR_CRC | STX_SECTOR_DELETED));
     fseek(f->img[f->cur_drive], sector_offset(f, f->cur_drive), SEEK_SET);
-    f->sector_bytes_left = ST_SECTOR;
+    f->sector_bytes_left = (int)fdc_sector_size(f, f->cur_drive);
     f->dma_active = 1;
     f->drq = 1;
     /* first byte after the rotational latency (media present) */
@@ -1093,7 +1168,7 @@ static void fdc_do_write_sector(Machine *m) {
         fdc_complete_cmd(m);
         return;
     }
-    f->sector_bytes_left = ST_SECTOR;
+    f->sector_bytes_left = (int)fdc_sector_size(f, f->cur_drive);
     f->dma_active = 1;
     f->drq = 1;
     f->byte_cycle = m->cycles + (f->img[f->cur_drive] ? fdc_rot_latency(m)
@@ -1293,7 +1368,8 @@ void fdc_tick(Machine *m) {
             /* gap before the next byte of a sector read (variable bit
                rate when the descriptor carries timing info) */
             delay = fdc_sector_byte_delay(m,
-                        (uint32_t)(ST_SECTOR - f->sector_bytes_left) + 1);
+                        (uint32_t)(fdc_sector_size(f, f->cur_drive)
+                                   - f->sector_bytes_left) + 1);
         else
             delay = fdc_byte_cycles(m); /* 32 us per byte */
         f->byte_cycle = m->cycles + delay;
@@ -1314,7 +1390,8 @@ void fdc_tick(Machine *m) {
                 meta = stx_meta_find(f, f->cur_drive, f->track, f->cur_side, f->sector);
                 if (meta && (meta->flags & STX_SECTOR_FUZZY) &&
                     meta->fuzzy_off != STX_NO_FUZZY) {
-                    uint32_t i = (uint32_t)(ST_SECTOR - f->sector_bytes_left);
+                    uint32_t i = (uint32_t)(fdc_sector_size(f, f->cur_drive)
+                                            - f->sector_bytes_left);
                     if (meta->fuzzy_off + i < f->stx_fuzzy_size[f->cur_drive]) {
                         uint8_t mask = f->stx_fuzzy[f->cur_drive][meta->fuzzy_off + i];
                         b = (uint8_t)((b & mask) | (stx_fuzzy_rand(m, i) & ~mask));
@@ -1333,7 +1410,8 @@ void fdc_tick(Machine *m) {
                     f->wt_buf[d][idx] = b;
             } else if (f->img[f->cur_drive]) {
                 long pos = ftell(f->img[f->cur_drive]);
-                fseek(f->img[f->cur_drive], sector_offset(f, f->cur_drive) + (ST_SECTOR - f->sector_bytes_left), SEEK_SET);
+                fseek(f->img[f->cur_drive], sector_offset(f, f->cur_drive) +
+                      (long)(fdc_sector_size(f, f->cur_drive) - f->sector_bytes_left), SEEK_SET);
                 fwrite(&b, 1, 1, f->img[f->cur_drive]);
                 fseek(f->img[f->cur_drive], pos, SEEK_SET);
                 fflush(f->img[f->cur_drive]);
