@@ -113,6 +113,7 @@ const
   STX_SECTOR_DELETED = $20;
   STX_SECTOR_FUZZY   = $80;
   STX_NO_FUZZY       = $FFFFFFFF;
+  STX_NO_TIMING      = $FFFFFFFF;
 
   { STX track-record flags (header word at offset 10) }
   STX_TRACK_SECTORS    = $01;   { sector descriptor block present }
@@ -260,6 +261,11 @@ type
     id_crc: Word;         { big-endian in the file }
     bit_pos: Word;        { ID field bit position within the track }
     id_valid: Byte;       { 1 when a descriptor carried this sector }
+    { variable bit rate (DEVLOG §25): whole-sector read time in us
+      (0 = standard 32 us/byte) and word offset into Fdc.stx_timing[]
+      for the per-16-byte-block timing table, or STX_NO_TIMING }
+    read_time: Word;
+    timing_off: LongWord;
   end;
 
   { Per-track STX info (host state, indexed cyl*geom_heads + side) }
@@ -317,6 +323,8 @@ type
     stx_raw_count: array[0..1] of LongWord;
     stx_track_blob: array[0..1] of PByte;  { raw MFM track images }
     stx_track_blob_size: array[0..1] of LongWord;
+    stx_timing: array[0..1] of PWord;      { per-16-byte-block timing tables }
+    stx_timing_size: array[0..1] of LongWord; { in words }
     dma_next_sector: Integer;              { READ ADDRESS: ID field being streamed }
   end;
 

@@ -276,6 +276,7 @@ begin
   Close(tf);
   Check(fdc_open_image(tm, 0, bad) = -1, 'stx fuzzy mask too short rejected');
 
+  { timing flag but no timing data }
   Assign(tf, bad);
   Rewrite(tf, 1);
   stx_file_header(tf, 1);
@@ -582,6 +583,8 @@ begin
   rec_size := 16 + LongWord(n) * 16 + data_len;
   if (flags and $40) <> 0 then
     rec_size := rec_size + LongWord(hdr + image_len);
+  { DataOffsets are relative to track_data (before the image header) }
+  if (flags and $40) <> 0 then off := LongWord(hdr + image_len) else off := 0;
   put32le(f, rec_size);
   put32le(f, 0);              { fuzzy mask }
   put16le(f, n);
@@ -589,7 +592,6 @@ begin
   put16le(f, mfm_size);
   b := Byte(cyl or (side shl 7)); BlockWrite(f, b, 1);
   b := 0; BlockWrite(f, b, 1);
-  off := 0;
   for i := 0 to n - 1 do
   begin
     if (sec[i].flags and STX_SECTOR_RNF) <> 0 then put32le(f, $DEADBEEF)
@@ -901,6 +903,241 @@ begin
   DeleteFile(tbad);
 end;
 
+{ ---- STX phase 3: variable bit rate — timing tables + ReadTime (DEVLOG §25) ---- }
+type
+  TTimingSector = record
+    num, flags, fill: Byte;
+    read_time: Word;     { us, 0 = standard }
+    has_table: Integer;  { timing flag + 32-word table }
+    table_word: Word;    { word value for all 32 blocks }
+  end;
+
+{ complex track (revision 2) with per-sector ReadTime and an optional
+  timing record after the sector data (4-byte descriptor + big-endian
+  words, 32 words per timing-flagged sector, in descriptor order) }
+procedure stx_timing_track(var f: File; cyl, side, n: Integer;
+                           const sec: array of TTimingSector);
+var
+  data_len, rec_size, off, timing_words: LongWord;
+  i, w: Integer;
+  buf: array[0..ST_SECTOR - 1] of Byte;
+  b: Byte;
+begin
+  data_len := 0; timing_words := 0;
+  for i := 0 to n - 1 do
+  begin
+    data_len := data_len + 512;
+    if sec[i].has_table <> 0 then timing_words := timing_words + 32;
+  end;
+  rec_size := 16 + LongWord(n) * 16 + data_len;
+  if timing_words <> 0 then
+    rec_size := rec_size + 4 + timing_words * 2;
+  put32le(f, rec_size);
+  put32le(f, 0);              { fuzzy mask }
+  put16le(f, n);
+  put16le(f, 1);              { flags: sector descriptors }
+  put16le(f, 6268);           { MFM size }
+  b := Byte(cyl or (side shl 7)); BlockWrite(f, b, 1);
+  b := 0; BlockWrite(f, b, 1);
+  off := 0;
+  for i := 0 to n - 1 do
+  begin
+    put32le(f, off);
+    put16le(f, 100);          { bit position }
+    put16le(f, sec[i].read_time);
+    b := Byte(cyl); BlockWrite(f, b, 1);
+    b := Byte(side); BlockWrite(f, b, 1);
+    b := sec[i].num; BlockWrite(f, b, 1);
+    b := 2; BlockWrite(f, b, 1);
+    put16le(f, 0);            { ID CRC }
+    b := sec[i].flags; BlockWrite(f, b, 1);
+    b := 0; BlockWrite(f, b, 1);
+    off := off + 512;
+  end;
+  for i := 0 to n - 1 do
+  begin
+    FillChar(buf[0], ST_SECTOR, sec[i].fill);
+    BlockWrite(f, buf[0], ST_SECTOR);
+  end;
+  if timing_words <> 0 then
+  begin
+    put16le(f, 5);            { timing flags }
+    put16le(f, Integer(timing_words * 2)); { timing size }
+    for i := 0 to n - 1 do
+    begin
+      if sec[i].has_table = 0 then Continue;
+      for w := 0 to 31 do
+      begin
+        b := Byte(sec[i].table_word shr 8); BlockWrite(f, b, 1); { big-endian }
+        b := Byte(sec[i].table_word and $FF); BlockWrite(f, b, 1);
+      end;
+    end;
+  end;
+end;
+
+{ read a sector and measure the transfer phase (first DMA byte -> IRQ),
+  which cancels the rotational latency }
+function measure_read(m: PMachine; porta, track, sector, dma_mid: Integer): QWord;
+var
+  t0, t1, guard: QWord;
+  i: Integer;
+begin
+  for i := 0 to 511 do bus_write8(m, $6000 + i, $EE);
+  fdc_set_porta(m, porta);
+  fdc_write(m, $FF8609, $00);
+  fdc_write(m, $FF860B, Word(dma_mid));
+  fdc_write(m, $FF860D, $00);
+  fdc_write(m, $FF8606, $82); fdc_write(m, $FF8604, Word(track));
+  fdc_write(m, $FF8606, $84); fdc_write(m, $FF8604, Word(sector));
+  m^.fdc.irq := 0;
+  fdc_write(m, $FF8606, $80); fdc_write(m, $FF8604, $80);
+  t0 := 0;
+  guard := m^.cycles + 60000000;
+  while (t0 = 0) and (m^.cycles < guard) do
+  begin
+    machine_run(m, 64);
+    if bus_read8(m, $6000) <> $EE then t0 := m^.cycles;
+  end;
+  while (m^.fdc.irq = 0) and (m^.cycles < guard) do machine_run(m, 64);
+  t1 := m^.cycles;
+  Result := t1 - t0;
+end;
+
+procedure test_stx_timing;
+var
+  m: PMachine;
+  tf: File;
+  i: Integer;
+  plain, timed, rt, rev0_rate: Double;
+  sec: array[0..2] of TTimingSector;
+  rsec: array[0..0] of TTimingSector;
+  tpath, trev0, tbad: string;
+  sz: LongWord;
+  zb: Byte;
+begin
+  tpath := '/tmp/test_fdc_vbr_pascal.stx';
+  trev0 := '/tmp/test_fdc_vbr_rev0_pascal.stx';
+  tbad := '/tmp/test_fdc_vbr_bad_pascal.stx';
+  zb := 0;
+
+  sec[0].num := 1; sec[0].flags := 0; sec[0].fill := $5A;
+  sec[0].read_time := 0; sec[0].has_table := 0; sec[0].table_word := 0;
+  sec[1].num := 2; sec[1].flags := STX_SECTOR_TIMING; sec[1].fill := $C3;
+  sec[1].read_time := 0; sec[1].has_table := 1; sec[1].table_word := $100;
+  sec[2].num := 3; sec[2].flags := 0; sec[2].fill := $7E;
+  sec[2].read_time := 8192; sec[2].has_table := 0; sec[2].table_word := 0;
+
+  Assign(tf, tpath);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);      { writes revision 2 }
+  stx_timing_track(tf, 0, 0, 3, sec);
+  Close(tf);
+
+  m := machine_create(1, 512 * 1024);
+  bus_write32(m, 0, $8000);
+  bus_write32(m, 4, $1000);
+  bus_write16(m, $1000, $60FE); { bra.s * }
+  machine_reset(m);
+
+  Check(fdc_open_image(m, 0, tpath) = 0, 'vbr open');
+  Check((m^.fdc.stx_timing[0] <> nil) and
+        (m^.fdc.stx_timing_size[0] = 32), 'vbr timing blob');
+  Check(m^.fdc.stx_meta[0] <> nil, 'vbr meta');
+  Check(m^.fdc.stx_meta[0][0].timing_off = STX_NO_TIMING, 'vbr s1 no table');
+  Check(m^.fdc.stx_meta[0][1].timing_off = 0, 'vbr s2 table off');
+  Check(m^.fdc.stx_meta[0][1].read_time = 0, 'vbr s2 readtime');
+  Check(m^.fdc.stx_meta[0][2].timing_off = STX_NO_TIMING, 'vbr s3 no table');
+  Check(m^.fdc.stx_meta[0][2].read_time = 8192, 'vbr s3 readtime');
+  Check(m^.fdc.stx_timing[0][0] = $100, 'vbr big-endian converted');
+
+  { data still lands correctly on timed sectors }
+  fdc_read_sector(m, $01, 0, 2, $40);
+  Check(bus_read8(m, $4000) = $C3, 'vbr timed data');
+  Check(bus_read8(m, $4000 + 511) = $C3, 'vbr timed data end');
+
+  { transfer-rate ratios (rotational latency cancels out) }
+  plain := measure_read(m, $01, 0, 1, $60) / 512.0;
+  timed := measure_read(m, $01, 0, 2, $60) / 512.0;
+  rt    := measure_read(m, $01, 0, 3, $60) / 512.0;
+  Check((plain > 250.0) and (plain < 265.0), 'vbr plain rate');
+  Check((timed / plain > 1.8) and (timed / plain < 2.2), 'vbr 2x rate');
+  Check((rt / plain > 0.4) and (rt / plain < 0.6), 'vbr half rate');
+
+  Check(fdc_eject_image(m, 0) = 0, 'vbr eject');
+  Check(m^.fdc.stx_timing[0] = nil, 'vbr eject frees');
+  machine_destroy(m);
+  DeleteFile(tpath);
+
+  { revision-0 file: timing flag uses the fixed default table
+    (Hatari TimingDataDefault) and needs no timing data in the file }
+  Assign(tf, trev0);
+  Rewrite(tf, 1);
+  BlockWrite(tf, 'RSY', 3); zb := 0; BlockWrite(tf, zb, 1);
+  put16le(tf, 3); put16le(tf, 1); put16le(tf, 0);
+  zb := 1; BlockWrite(tf, zb, 1);   { track count }
+  zb := 0; BlockWrite(tf, zb, 1);   { revision 0 }
+  put32le(tf, 0);
+  rsec[0].num := 1; rsec[0].flags := STX_SECTOR_TIMING; rsec[0].fill := $99;
+  rsec[0].read_time := 0; rsec[0].has_table := 1; rsec[0].table_word := 0;
+  stx_timing_track(tf, 0, 0, 1, rsec);
+  Close(tf);
+  { patch the record size to exclude the timing record }
+  Assign(tf, trev0);
+  FileMode := 2;                   { read/write }
+  Reset(tf, 1);
+  Seek(tf, 16);
+  sz := 16 + 16 + 512;             { header + 1 descriptor + data }
+  put32le(tf, sz);
+  Close(tf);
+  FileMode := 0;
+  m := machine_create(1, 512 * 1024);
+  bus_write32(m, 0, $8000);
+  bus_write32(m, 4, $1000);
+  bus_write16(m, $1000, $60FE);
+  machine_reset(m);
+  Check(fdc_open_image(m, 0, trev0) = 0, 'vbr rev0 open');
+  Check((m^.fdc.stx_timing[0] <> nil) and
+        (m^.fdc.stx_timing_size[0] = 32), 'vbr rev0 blob');
+  Check(m^.fdc.stx_meta[0][0].timing_off = 0, 'vbr rev0 shared table');
+  Check(m^.fdc.stx_timing[0][0] = $7f, 'vbr rev0 default word');
+  fdc_read_sector(m, $01, 0, 1, $40);
+  Check(bus_read8(m, $4000) = $99, 'vbr rev0 data');
+  rev0_rate := measure_read(m, $01, 0, 1, $60) / 512.0;
+  Check((rev0_rate / plain > 0.8) and (rev0_rate / plain < 1.2),
+    'vbr rev0 ~standard rate');
+  machine_destroy(m);
+  DeleteFile(trev0);
+
+  { revision-2 image whose timing data exceeds the record: corrupt }
+  Assign(tf, tbad);
+  Rewrite(tf, 1);
+  stx_file_header(tf, 1);
+  put32le(tf, 16 + 16 + 512 + 4 + 8); { record claims 8 bytes of table }
+  put32le(tf, 0);
+  put16le(tf, 1);
+  put16le(tf, 1);
+  put16le(tf, 6268);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  put32le(tf, 0);                 { data offset }
+  put16le(tf, 100); put16le(tf, 0);
+  BlockWrite(tf, zb, 1); BlockWrite(tf, zb, 1);
+  zb := 1; BlockWrite(tf, zb, 1);  { sector number 1 }
+  zb := 2; BlockWrite(tf, zb, 1);  { size code 2 }
+  put16le(tf, 0);
+  zb := STX_SECTOR_TIMING; BlockWrite(tf, zb, 1);
+  zb := 0; BlockWrite(tf, zb, 1);
+  FillChar(sec[0], SizeOf(sec[0]), 0);
+  for i := 0 to 511 do begin zb := $55; BlockWrite(tf, zb, 1); end;
+  put16le(tf, 5); put16le(tf, 16); { timing descriptor }
+  zb := 0;
+  for i := 0 to 7 do BlockWrite(tf, zb, 1); { only 8 of 64 bytes }
+  Close(tf);
+  m := machine_create(1, 512 * 1024);
+  Check(fdc_open_image(m, 0, tbad) = -1, 'vbr bad timing rejected');
+  machine_destroy(m);
+  DeleteFile(tbad);
+end;
+
 procedure test_precise_timing;
 const
   REV = 1604210; { 200 ms PAL }
@@ -1170,6 +1407,7 @@ begin
   test_stx;
   test_stx_protection;
   test_stx_rawtrack;
+  test_stx_timing;
   test_precise_timing;
 
   machine_destroy(m);
