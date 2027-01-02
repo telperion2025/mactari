@@ -911,3 +911,46 @@ warnings, `build/emutos.img` md5 unchanged; `make -C pascal
 integration-pass` fully green under fpc 3.2.2; C/Pascal toolchain
 parity byte-identical. With this, all three planned STX
 copy-protection phases are delivered.
+
+## 26. FDC gaps — absent sectors (RNF) + WRITE TRACK save buffer (C + Pascal)
+
+Closes the two remaining WD1772 command/format gaps against Hatari's
+`src/floppies/fdc.c` + `stx.c`, completing the type-III command set.
+
+- **Absent sectors on descriptor tracks**: an STX track record with a
+  sector-descriptor block (`STX_TRACK_SECTORS`) now marks the track
+  (`StxTrackInfo.has_descr`); a sector number with no descriptor is
+  *absent from the image* and READ SECTOR reports **RNF** (status bit 4,
+  IRQ, no DMA write) instead of returning zero-fill — Hatari's
+  `STX_FindSector` fails the same way. READ ADDRESS skips absent sectors
+  when locating the next ID field (bounded scan, wraps at spt), and READ
+  TRACK synthesis emits only sectors that actually have descriptors.
+  The rule is per-track, not per-drive: metadata is allocated
+  drive-wide, so a per-drive rule would wrongly RNF simple-track sectors
+  in mixed images. **Documented deviation**: simple tracks and non-STX
+  images keep the zero-fill behavior (Hatari rejects those reads).
+- **WRITE TRACK (0xF0)**: on `.STX` images the whole track is streamed
+  via DMA into a per-drive save buffer (`Fdc.wt_buf/wt_size/wt_track/
+  wt_side/wt_valid`, host state — not serialized, freed on
+  unload/eject) after the index-pulse wait, mirroring READ TRACK's type
+  III timing; a subsequent READ TRACK on the same track/side plays the
+  buffer back byte-exactly and rewriting replaces it. This goes one step
+  beyond Hatari, whose READ TRACK never serves written tracks back
+  (`pDataRead = NULL` TODO). On `.ST`/`.MSA` images the command is
+  rejected with **lost-data** status (0x04), Hatari-exact
+  (`FDC_WriteTrack_ST`: "not supported with ST/MSA files").
+
+**Verification**: `tests/test_fdc.c` gains `test_fdc_gaps()` — a
+5-track image with a middle-gap descriptor track (sectors 1,3 present,
+2 absent), a single-sector descriptor track, a simple track and two
+raw-image tracks: absent-sector RNF with DMA sentinels, present-sector
+reads, READ ADDRESS deterministically returning only present IDs
+(4x on the single-sector track, 6x on the gap track), WRITE TRACK →
+READ TRACK byte-exact read-back with exact-length sentinels, other
+track/side unaffected, rewrite replacement, sector reads unaffected,
+eject freeing the buffer, and `.ST` WRITE TRACK → lost-data with the
+image still readable. Pascal mirrored in `pascal/tests/test_fdc.pas`.
+Full `make test`: 12/12 suites pass, zero warnings, `build/emutos.img`
+md5 unchanged; `make -C pascal integration-pass` fully green under
+fpc 3.2.2. Remaining known FDC gap: non-512-byte sectors (size codes
+0-3) are still rejected at load.
