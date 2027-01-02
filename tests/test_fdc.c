@@ -201,21 +201,9 @@ static void test_stx(void) {
     fclose(f);
     CHECK(fdc_open_image(m, 0, bad) == -1);
 
-    f = fopen(bad, "wb");                       /* fuzzy sector */
+    f = fopen(bad, "wb");                       /* fuzzy sector, mask too short */
     stx_file_header(f, 1);
     stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x80, 2);
-    fclose(f);
-    CHECK(fdc_open_image(m, 0, bad) == -1);
-
-    f = fopen(bad, "wb");                       /* record not found */
-    stx_file_header(f, 1);
-    stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x10, 2);
-    fclose(f);
-    CHECK(fdc_open_image(m, 0, bad) == -1);
-
-    f = fopen(bad, "wb");                       /* CRC error sector */
-    stx_file_header(f, 1);
-    stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x08, 2);
     fclose(f);
     CHECK(fdc_open_image(m, 0, bad) == -1);
 
@@ -245,6 +233,213 @@ static void test_stx(void) {
     CHECK(fdc_open_image(m, 0, bad) == -1);
 
     remove(bad);
+    remove(path);
+    machine_destroy(m);
+}
+
+/* ---- STX copy-protection phase 1: status bits + fuzzy bytes ---- */
+struct prot_sector { uint8_t num, scode, flags, fill; };
+
+/* complex track with per-sector descriptor flags and an optional fuzzy
+ * mask record between the descriptors and the data area.  RNF sectors
+ * get garbage size/offset fields (they carry no data). */
+static void stx_prot_track(FILE *f, int cyl, int side, int n,
+                           const struct prot_sector *sec,
+                           const uint8_t *mask, uint32_t mask_len) {
+    uint32_t data_len = 0, rec_size, off = 0;
+    int i;
+    for (i = 0; i < n; i++)
+        if (!(sec[i].flags & STX_SECTOR_RNF)) data_len += 512;
+    rec_size = 16 + (uint32_t)n * 16 + mask_len + data_len;
+    put32le(f, rec_size);
+    put32le(f, mask_len);
+    put16le(f, (uint16_t)n);
+    put16le(f, 1);              /* flags: sector descriptors */
+    put16le(f, 0);
+    fputc(cyl | (side << 7), f);
+    fputc(0, f);
+    for (i = 0; i < n; i++) {
+        put32le(f, (sec[i].flags & STX_SECTOR_RNF) ? 0xDEADBEEFu : off);
+        put16le(f, 0); put16le(f, 0);
+        fputc(cyl, f); fputc(side, f);
+        fputc(sec[i].num, f); fputc(sec[i].scode, f);
+        put16le(f, 0);
+        fputc(sec[i].flags, f); fputc(0, f);
+        if (!(sec[i].flags & STX_SECTOR_RNF)) off += 512;
+    }
+    if (mask_len) fwrite(mask, 1, mask_len, f);
+    for (i = 0; i < n; i++) {
+        uint8_t buf[512];
+        if (sec[i].flags & STX_SECTOR_RNF) continue;
+        memset(buf, sec[i].fill, 512);
+        fwrite(buf, 1, 512, f);
+    }
+}
+
+static void test_stx_protection(void) {
+    const char *path = "/tmp/test_fdc_prot.stx";
+    Machine *m;
+    FILE *f;
+    int i, diff;
+    struct prot_sector sec[9] = {
+        { 1, 2, 0,                    0x5A },  /* plain */
+        { 2, 0xB7, STX_SECTOR_RNF,    0x00 },  /* RNF, garbage size code */
+        { 3, 2, STX_SECTOR_CRC,       0xC3 },  /* CRC error */
+        { 4, 2, STX_SECTOR_DELETED,   0x7E },  /* deleted data mark */
+        { 5, 2, STX_SECTOR_FUZZY,     0xAB },  /* fuzzy, mask 0x0F */
+        { 6, 2, STX_SECTOR_FUZZY,     0xCD },  /* fuzzy, mask 0xF0 */
+        { 7, 2, 0,                    0x00 },
+        { 8, 2, 0,                    0x00 },
+        { 9, 2, 0,                    0x00 },
+    };
+    uint8_t mask[1024];
+
+    memset(mask, 0x0F, 512);    /* sector 5: low nibble stable */
+    memset(mask + 512, 0xF0, 512); /* sector 6: high nibble stable */
+
+    f = fopen(path, "wb");
+    stx_file_header(f, 1);
+    stx_prot_track(f, 0, 0, 9, sec, mask, sizeof mask);
+    fclose(f);
+
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * */
+    machine_reset(m);
+
+    CHECK(fdc_open_image(m, 0, path) == 0);
+    CHECK(m->fdc.geom_spt[0] == 9 && m->fdc.geom_heads[0] == 1 &&
+          m->fdc.geom_tracks[0] == 1);
+    CHECK(m->fdc.stx_meta[0] != NULL);
+
+    /* plain sector: data lands, no error bits */
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x5A);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    /* RNF sector: status bit 4, IRQ, and NO data written to the buffer */
+    for (i = 0; i < 512; i++) bus_write8(m, 0x5000 + i, 0xEE);
+    fdc_read_sector(m, 0x01, 0, 2, 0x50);
+    CHECK((m->fdc.status & STX_SECTOR_RNF) != 0);
+    CHECK(m->fdc.irq == 1);
+    for (i = 0; i < 512; i++)
+        if (bus_read8(m, 0x5000 + i) != 0xEE) { CHECK(0); break; }
+
+    /* CRC error sector: data lands AND status bit 3 at completion */
+    fdc_read_sector(m, 0x01, 0, 3, 0x42);
+    CHECK(bus_read8(m, 0x4200) == 0xC3);
+    CHECK((m->fdc.status & STX_SECTOR_CRC) != 0);
+
+    /* deleted data mark: status bit 5 */
+    fdc_read_sector(m, 0x01, 0, 4, 0x44);
+    CHECK(bus_read8(m, 0x4400) == 0x7E);
+    CHECK((m->fdc.status & STX_SECTOR_DELETED) != 0);
+
+    /* a new command clears the previous error bits */
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);
+    CHECK((m->fdc.status & 0x38) == 0);
+    CHECK(bus_read8(m, 0x4000) == 0x5A);
+
+    /* fuzzy sector 5 (mask 0x0F): low nibble stable, high nibble varies */
+    fdc_read_sector(m, 0x01, 0, 5, 0x50);
+    fdc_read_sector(m, 0x01, 0, 5, 0x52);
+    diff = 0;
+    for (i = 0; i < 512; i++) {
+        uint8_t a = bus_read8(m, 0x5000 + i), b = bus_read8(m, 0x5200 + i);
+        if ((a & 0x0F) != 0x0B || (b & 0x0F) != 0x0B) { CHECK(0); break; }
+        if ((a & 0xF0) != (b & 0xF0)) diff = 1;
+    }
+    CHECK(diff);
+
+    /* fuzzy sector 6 (mask 0xF0): high nibble stable, low nibble varies —
+       also proves the mask pointer advanced past sector 5's 512 bytes */
+    fdc_read_sector(m, 0x01, 0, 6, 0x50);
+    fdc_read_sector(m, 0x01, 0, 6, 0x52);
+    diff = 0;
+    for (i = 0; i < 512; i++) {
+        uint8_t a = bus_read8(m, 0x5000 + i), b = bus_read8(m, 0x5200 + i);
+        if ((a & 0xF0) != 0xC0 || (b & 0xF0) != 0xC0) { CHECK(0); break; }
+        if ((a & 0x0F) != (b & 0x0F)) diff = 1;
+    }
+    CHECK(diff);
+
+    /* state round-trip: metadata is rebuilt from img_name on load */
+    CHECK(machine_save_state(m, "/tmp/test_fdc_prot.stst") == 0);
+    {
+        Machine *m2 = machine_create(1, 512 * 1024);
+        CHECK(machine_load_state(m2, "/tmp/test_fdc_prot.stst") == 0);
+        CHECK(m2->fdc.stx_meta[0] != NULL);
+        fdc_read_sector(m2, 0x01, 0, 2, 0x50);
+        CHECK((m2->fdc.status & STX_SECTOR_RNF) != 0);
+        fdc_read_sector(m2, 0x01, 0, 3, 0x42);
+        CHECK((m2->fdc.status & STX_SECTOR_CRC) != 0);
+        CHECK(bus_read8(m2, 0x4200) == 0xC3);
+        fdc_read_sector(m2, 0x01, 0, 5, 0x50);
+        fdc_read_sector(m2, 0x01, 0, 5, 0x52);
+        diff = 0;
+        for (i = 0; i < 512; i++) {
+            uint8_t a = bus_read8(m2, 0x5000 + i), b = bus_read8(m2, 0x5200 + i);
+            if ((a & 0x0F) != 0x0B || (b & 0x0F) != 0x0B) { CHECK(0); break; }
+            if ((a & 0xF0) != (b & 0xF0)) diff = 1;
+        }
+        CHECK(diff);
+        machine_destroy(m2);
+    }
+    remove("/tmp/test_fdc_prot.stst");
+
+    /* eject frees the metadata */
+    CHECK(fdc_eject_image(m, 0) == 0);
+    CHECK(m->fdc.stx_meta[0] == NULL);
+
+    /* a fuzzy mask record extending beyond the track record is corrupt */
+    {
+        const char *bad2 = "/tmp/test_fdc_prot_bad.stx";
+        uint8_t buf[512];
+        f = fopen(bad2, "wb");
+        stx_file_header(f, 1);
+        put32le(f, 16 + 16 + 512);   /* record: header + 1 descriptor + data */
+        put32le(f, 0xFFFF);          /* fuzzy count far beyond the record */
+        put16le(f, 1);               /* one sector */
+        put16le(f, 1);               /* complex track */
+        put16le(f, 0);
+        fputc(0, f); fputc(0, f);    /* cyl 0 side 0 */
+        put32le(f, 16 + 16);         /* data offset */
+        put16le(f, 0); put16le(f, 0);
+        fputc(0, f); fputc(0, f); fputc(1, f); fputc(2, f);
+        put16le(f, 0);
+        fputc(STX_SECTOR_FUZZY, f); fputc(0, f);
+        memset(buf, 0x55, 512);
+        fwrite(buf, 1, 512, f);
+        fclose(f);
+        CHECK(fdc_open_image(m, 0, bad2) == -1);
+        remove(bad2);
+    }
+
+    /* a simple track ignores the fuzzy field (Hatari behavior) */
+    {
+        const char *simp = "/tmp/test_fdc_prot_simple.stx";
+        uint8_t buf[512];
+        f = fopen(simp, "wb");
+        stx_file_header(f, 1);
+        put32le(f, 16 + 512);        /* record: header + one sector */
+        put32le(f, 999);             /* fuzzy field: must be ignored */
+        put16le(f, 1);               /* one sector */
+        put16le(f, 0);               /* simple track */
+        put16le(f, 0);
+        fputc(0, f); fputc(0, f);
+        memset(buf, 0x77, 512);
+        fwrite(buf, 1, 512, f);
+        fclose(f);
+        CHECK(fdc_open_image(m, 0, simp) == 0);
+        CHECK(m->fdc.stx_meta[0] == NULL);
+        fdc_read_sector(m, 0x01, 0, 1, 0x40);
+        CHECK(bus_read8(m, 0x4000) == 0x77);
+        CHECK((m->fdc.status & 0x38) == 0);
+        CHECK(fdc_eject_image(m, 0) == 0);
+        remove(simp);
+    }
+
     remove(path);
     machine_destroy(m);
 }
@@ -508,6 +703,7 @@ int main(void) {
     }
 
     test_stx();
+    test_stx_protection();
     test_precise_timing();
 
     machine_destroy(m);
