@@ -1031,6 +1031,196 @@ static void test_precise_timing(void) {
     remove(path);
 }
 
+
+/* ---- FDC gaps: absent sectors + WRITE TRACK save buffer (DEVLOG §26) ---- */
+/* descriptor track where only the listed sectors exist; sectors without a
+ * descriptor are absent from the image (Hatari STX_FindSector fails) */
+static void stx_sparse_track(FILE *f, int cyl, int side,
+                             const int *sectors, const uint8_t *fills, int n) {
+    uint8_t sec[512];
+    int i;
+    put32le(f, 16 + (uint32_t)n * 16 + (uint32_t)n * 512);
+    put32le(f, 0);              /* fuzzy mask */
+    put16le(f, (uint16_t)n);    /* sector count = descriptor count */
+    put16le(f, 1);              /* flags: sector descriptors */
+    put16le(f, 0);              /* track length */
+    fputc(cyl | (side << 7), f);
+    fputc(0, f);
+    for (i = 0; i < n; i++) {
+        put32le(f, (uint32_t)i * 512); /* data offset rel. to track data */
+        put16le(f, 0);         /* bit position */
+        put16le(f, 0);         /* read time */
+        fputc(cyl, f); fputc(side, f); fputc(sectors[i], f); fputc(2, f);
+        put16le(f, 0);         /* CRC */
+        fputc(0, f); fputc(0, f);
+    }
+    for (i = 0; i < n; i++) {
+        memset(sec, fills[i], 512);
+        fwrite(sec, 1, 512, f);
+    }
+}
+
+static void test_fdc_gaps(void) {
+    const char *path = "/tmp/test_fdc_gaps.stx";
+    const char *stpath = "/tmp/test_fdc_gaps.st";
+    Machine *m, *m2;
+    FILE *f;
+    int i, k;
+    uint8_t imgA[64], imgB[32], pat[64], pat2[64];
+    int sp02[] = { 1, 3 };       /* t0s0: sector 2 absent (middle gap) */
+    uint8_t fl02[] = { 0x11, 0x33 };
+    int sp2[] = { 3 };           /* t2s0: only sector 3 present */
+    uint8_t fl2[] = { 0x55 };
+    struct raw_sector sA[1] = { { 1, 0, 1, 2, 0x1234, 0, 0x99 } };
+    struct raw_sector sB[1] = { { 1, 1, 1, 2, 0x5678, 0, 0x88 } };
+
+    for (i = 0; i < 64; i++) {
+        imgA[i] = (uint8_t)(i * 3 + 1);
+        pat[i] = (uint8_t)(i * 5 + 7);
+        pat2[i] = (uint8_t)(0x80 + i);
+    }
+    for (i = 0; i < 32; i++) imgB[i] = (uint8_t)(0xA0 + i);
+
+    f = fopen(path, "wb");
+    stx_file_header(f, 5);
+    stx_sparse_track(f, 0, 0, sp02, fl02, 2);  /* t0s0: 1,3 present */
+    stx_simple_track(f, 0, 1, 3, 0x77);        /* t0s1: simple track */
+    stx_raw_track(f, 1, 0, 1, sA, 6268, 0x41, imgA, 64, 0); /* t1s0 */
+    stx_raw_track(f, 1, 1, 1, sB, 6268, 0x41, imgB, 32, 0); /* t1s1 */
+    stx_sparse_track(f, 2, 0, sp2, fl2, 1);    /* t2s0: only sector 3 */
+    fclose(f);
+
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * */
+    machine_reset(m);
+
+    CHECK(fdc_open_image(m, 0, path) == 0);
+    CHECK(m->fdc.geom_spt[0] == 3 && m->fdc.geom_heads[0] == 2 &&
+          m->fdc.geom_tracks[0] == 3);
+
+    /* absent sector (no descriptor) -> RNF, IRQ, no DMA write */
+    for (i = 0; i < 512; i++) bus_write8(m, 0x4000 + i, 0xEE);
+    fdc_read_sector(m, 0x01, 0, 2, 0x40);
+    CHECK(m->fdc.irq == 1);
+    CHECK((m->fdc.status & STX_SECTOR_RNF) != 0);
+    CHECK(bus_read8(m, 0x4000) == 0xEE && bus_read8(m, 0x41FF) == 0xEE);
+
+    /* present sectors on the same track still read fine */
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x11);
+    CHECK((m->fdc.status & 0x38) == 0);
+    fdc_read_sector(m, 0x01, 0, 3, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x33);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    /* t2s0: sectors 1 and 2 absent, sector 3 present */
+    fdc_read_sector(m, 0x01, 2, 1, 0x40);
+    CHECK((m->fdc.status & STX_SECTOR_RNF) != 0);
+    fdc_read_sector(m, 0x01, 2, 2, 0x40);
+    CHECK((m->fdc.status & STX_SECTOR_RNF) != 0);
+    fdc_read_sector(m, 0x01, 2, 3, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x55);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    /* simple tracks keep the zero-fill behavior (documented deviation) */
+    fdc_read_sector(m, 0x00, 0, 2, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x00);
+    CHECK((m->fdc.status & 0x38) == 0);
+    CHECK(m->fdc.irq == 1);
+
+    /* READ ADDRESS on t2s0 must always return sector 3's ID field,
+     * whatever the rotational position (absent sectors are skipped) */
+    for (k = 0; k < 4; k++) {
+        for (i = 0; i < 16; i++) bus_write8(m, 0x6000 + i, 0xEE);
+        fdc_type3(m, 0x01, 2, 0xC0, 0x60, 4000000);
+        CHECK(m->fdc.irq == 1);
+        CHECK(m->fdc.dma_next_sector == 3);
+        CHECK(bus_read8(m, 0x6002) == 3);
+        CHECK(bus_read8(m, 0x6006) == 0xEE); /* exactly 6 bytes */
+    }
+    /* READ ADDRESS on t0s0 never returns the absent sector 2 */
+    for (k = 0; k < 6; k++) {
+        for (i = 0; i < 16; i++) bus_write8(m, 0x6000 + i, 0xEE);
+        fdc_type3(m, 0x01, 0, 0xC0, 0x60, 4000000);
+        CHECK(m->fdc.irq == 1);
+        CHECK(m->fdc.dma_next_sector != 2);
+        CHECK(bus_read8(m, 0x6002) != 2);
+    }
+
+    /* WRITE TRACK on STX (t1s0, 64-byte raw image): streams memory into
+     * the save buffer, then READ TRACK plays it back byte-exactly */
+    for (i = 0; i < 64; i++) bus_write8(m, 0x6000 + i, pat[i]);
+    fdc_type3(m, 0x01, 1, 0xF0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    CHECK((m->fdc.status & 0x3C) == 0);
+    CHECK(m->fdc.wt_valid[0] == 1 && m->fdc.wt_size[0] == 64 &&
+          m->fdc.wt_track[0] == 1 && m->fdc.wt_side[0] == 0);
+    for (i = 0; i < 128; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x01, 1, 0xE0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    for (i = 0; i < 64; i++) CHECK(bus_read8(m, 0x6000 + i) == pat[i]);
+    CHECK(bus_read8(m, 0x6040) == 0xEE); /* exactly 64 bytes */
+
+    /* the written track shadows only its own track/side: t1s1 still
+     * streams its raw image */
+    for (i = 0; i < 64; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x00, 1, 0xE0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    for (i = 0; i < 32; i++) CHECK(bus_read8(m, 0x6000 + i) == imgB[i]);
+    CHECK(bus_read8(m, 0x6020) == 0xEE);
+
+    /* rewriting the same track replaces the save buffer */
+    for (i = 0; i < 64; i++) bus_write8(m, 0x6000 + i, pat2[i]);
+    fdc_type3(m, 0x01, 1, 0xF0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    CHECK((m->fdc.status & 0x3C) == 0);
+    for (i = 0; i < 128; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_type3(m, 0x01, 1, 0xE0, 0x60, 4000000);
+    CHECK(m->fdc.irq == 1);
+    for (i = 0; i < 64; i++) CHECK(bus_read8(m, 0x6000 + i) == pat2[i]);
+    CHECK(bus_read8(m, 0x6040) == 0xEE);
+
+    /* sector reads are unaffected by the written track */
+    fdc_read_sector(m, 0x01, 1, 1, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x99);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    /* eject frees the save buffer */
+    CHECK(fdc_eject_image(m, 0) == 0);
+    CHECK(m->fdc.wt_buf[0] == NULL && m->fdc.wt_valid[0] == 0);
+    machine_destroy(m);
+
+    /* WRITE TRACK on a plain .ST image: not supported, lost-data status
+     * (Hatari FDC_WriteTrack_ST), no save buffer, image untouched */
+    f = fopen(stpath, "wb");
+    {
+        uint8_t zero[512] = { 0 };
+        for (i = 0; i < 2 * 9; i++) fwrite(zero, 1, 512, f);
+    }
+    fclose(f);
+    m2 = machine_create(1, 512 * 1024);
+    bus_write32(m2, 0, 0x8000);
+    bus_write32(m2, 4, 0x1000);
+    bus_write16(m2, 0x1000, 0x60FE);
+    machine_reset(m2);
+    CHECK(fdc_open_image(m2, 0, stpath) == 0);
+    for (i = 0; i < 64; i++) bus_write8(m2, 0x6000 + i, 0x5A);
+    fdc_type3(m2, 0x01, 0, 0xF0, 0x60, 4000000);
+    CHECK(m2->fdc.irq == 1);
+    CHECK((m2->fdc.status & 0x04) != 0); /* lost data */
+    CHECK(m2->fdc.wt_valid[0] == 0 && m2->fdc.wt_buf[0] == NULL);
+    /* the image still reads back normally afterwards */
+    fdc_read_sector(m2, 0x01, 0, 1, 0x40);
+    CHECK(m2->fdc.irq == 1);
+    CHECK((m2->fdc.status & 0x3C) == 0);
+    machine_destroy(m2);
+
+    remove(path);
+    remove(stpath);
+}
+
 int main(void) {
     /* build a 720KB .ST image: sector 1 (track 0, side 0, sector 1) filled with 0x5A */
     const char *path = "/tmp/test_fdc.st";
@@ -1202,6 +1392,7 @@ int main(void) {
     test_stx_rawtrack();
     test_stx_timing();
     test_precise_timing();
+    test_fdc_gaps();
 
     machine_destroy(m);
     remove(path);
