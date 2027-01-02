@@ -16,6 +16,7 @@
 #include "keymap.h"
 #include <SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SDL_AUDIO_RATE   48000
@@ -43,6 +44,9 @@ typedef struct SdlHost {
     SDL_JoystickID pad_id;
     int joy_mask;      /* IKBD joystick 0: bit0 up, 1 down, 2 left, 3 right */
     int joy_buttons;   /* nonzero = fire (reported as bit 7) */
+    uint8_t *crt_buf;  /* CRT-filtered framebuffer (--crt), else NULL */
+    uint16_t crt_row[FB_HEIGHT];  /* vignette row factors, 8.8 fixed */
+    uint16_t crt_col[FB_WIDTH];   /* vignette column factors, 8.8 fixed */
 } SdlHost;
 
 static SdlHost *g_host;
@@ -211,9 +215,58 @@ static int poll_events(SdlHost *h) {
     return 0;
 }
 
+/* ---- CRT filter (--crt, default off) ----
+ * Software post-process over the RGBA framebuffer: scanlines (odd
+ * rows darkened), an aperture-grille triple (every 3rd column
+ * darkened) and a separable quadratic vignette.  Integer 8.8 fixed
+ * point factors, precomputed per row/column at init; the default
+ * (filter off) presentation path is untouched. */
+static void crt_init(SdlHost *h) {
+    int x, y;
+    h->crt_buf = malloc((size_t)FB_WIDTH * FB_HEIGHT * 4);
+    if (!h->crt_buf) {
+        fprintf(stderr, "crt: out of memory - filter disabled\n");
+        return;
+    }
+    for (y = 0; y < FB_HEIGHT; y++) {
+        int dy = y - FB_HEIGHT / 2;
+        h->crt_row[y] = (uint16_t)(256 - (dy * dy >> 12));
+    }
+    for (x = 0; x < FB_WIDTH; x++) {
+        int dx = x - FB_WIDTH / 2;
+        h->crt_col[x] = (uint16_t)(256 - (dx * dx >> 11));
+    }
+    fprintf(stderr, "crt: scanlines + aperture grille + vignette enabled\n");
+}
+
+static void crt_apply(SdlHost *h) {
+    const uint8_t *fb = h->m->shifter.fb;
+    uint8_t *out = h->crt_buf;
+    int x, y;
+    for (y = 0; y < FB_HEIGHT; y++) {
+        uint32_t rowf = h->crt_row[y];
+        if (y & 1) rowf = (rowf * 158) >> 8;      /* scanline: x0.62 */
+        for (x = 0; x < FB_WIDTH; x++) {
+            uint32_t f = (rowf * h->crt_col[x]) >> 8;
+            const uint8_t *px = fb + ((size_t)y * FB_WIDTH + x) * 4;
+            uint8_t *o = out + ((size_t)y * FB_WIDTH + x) * 4;
+            if (x % 3 == 2) f = (f * 217) >> 8;   /* grille: x0.85 */
+            o[0] = (uint8_t)((px[0] * f) >> 8);
+            o[1] = (uint8_t)((px[1] * f) >> 8);
+            o[2] = (uint8_t)((px[2] * f) >> 8);
+            o[3] = px[3];
+        }
+    }
+}
+
 static void present(SdlHost *h) {
     /* fb bytes are R,G,B,A in memory -> ABGR8888 word on little-endian */
-    SDL_UpdateTexture(h->tex, NULL, h->m->shifter.fb, FB_WIDTH * 4);
+    if (h->crt_buf) {
+        crt_apply(h);
+        SDL_UpdateTexture(h->tex, NULL, h->crt_buf, FB_WIDTH * 4);
+    } else {
+        SDL_UpdateTexture(h->tex, NULL, h->m->shifter.fb, FB_WIDTH * 4);
+    }
     SDL_RenderClear(h->ren);
     SDL_RenderCopy(h->ren, h->tex, NULL, NULL);
     SDL_RenderPresent(h->ren);
@@ -236,6 +289,7 @@ int sdl_run(Machine *m, const HostConfig *cfg) {
     if (cfg->keymap[0])
         keymap_load(cfg->keymap);   /* failure keeps the built-in defaults */
     pad_open_first(&h);
+    if (cfg->crt) crt_init(&h);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS |
                  SDL_INIT_GAMECONTROLLER) != 0) {
@@ -319,6 +373,7 @@ int sdl_run(Machine *m, const HostConfig *cfg) {
         g_prev_audio = NULL;
     }
     if (h.pad) SDL_GameControllerClose(h.pad);
+    free(h.crt_buf);
     SDL_DestroyTexture(h.tex);
     SDL_DestroyRenderer(h.ren);
     SDL_DestroyWindow(h.win);
