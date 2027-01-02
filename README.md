@@ -27,10 +27,11 @@ Implemented and unit-tested:
 - **YM2149 PSG** — 3 tone + noise + envelope, AY logarithmic DAC table,
   per-frame sample buffer with host callback
 - **WD1772 + DMA floppy** — type I/II commands, sector read/write via DMA
-  against `.ST` images (A:/B:) and read-only `.MSA` images (magic-detected,
-  RLE-decoded, write-protect error on write attempts), ACSI hard-disk stub;
-  precise timing: 32 us/byte DRQ, 300 RPM rotational latency, seek/step
-  and head-settle delays (DEVLOG §20)
+  against `.ST` images (A:/B:) and read-only `.MSA` (magic-detected,
+  RLE-decoded) and `.STX` (Pasti; simple and sector-descriptor tracks
+  decoded) images — write-protect error on write attempts — plus an
+  ACSI hard-disk stub; precise timing: 32 us/byte DRQ, 300 RPM
+  rotational latency, seek/step and head-settle delays (DEVLOG §20/§21)
 - **IKBD** — 6850 ACIA at `0xFFFC00`, key/mouse/joystick injection, GPIP4 IRQ
 - **Blitter** — functional copy with done interrupt on GPIP3
 - **Save states** — versioned format, transactional load, `--save-state`/
@@ -159,7 +160,9 @@ tools/asm68k/build/asm68k -o demo.bin tools/asm68k/examples/vbl_demo.s
 - No real TOS ROM is bundled (copyright); boot-test with your own TOS image.
 - FDC timing models the WD1772 wire behavior (32 us/byte, 300 RPM
   rotational latency, step/settle delays) but is not bit-level
-  cycle-exact; no `.STX`/fuzzy-sector support yet.
+  cycle-exact. `.STX` images with plain sector data load read-only;
+  copy-protection features (fuzzy bits, raw track images, variable bit
+  rate) are rejected with a clear error.
 - CPU cycle counts are approximate per-instruction, not per-bus-cycle exact.
 - No GUI frontend yet — headless only (PPM/raw audio out).
 

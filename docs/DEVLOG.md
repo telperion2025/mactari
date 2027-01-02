@@ -653,3 +653,49 @@ floor (>= 1,184,256 cycles) with a ~9-revolution upper bound. Pascal
 mirror in `st_fdc.pas` + `pascal/tests/test_fdc.pas`/`test_timing.pas`
 (the index-pulse log check is C-only). All 12 C suites pass,
 `test_compat` 14/14 goldens unchanged, `emutos.img` md5 unchanged.
+
+## 21. STX (Pasti) disk image support — plain sector data, read-only (C + Pascal)
+
+Spec §7/§17 `.STX` container support is delivered for images that store
+plain sector data; copy-protection features remain open (below). The
+format was reconstructed from the Pasti reverse-engineering docs
+(DrCoolZic's Pasti documentation), the Pasti 0.4 writer disassembly
+posted on atari-forum (npomarede), and Brad Smith's stx_dump.py.
+
+- **Detect**: magic `"RSY\0"` in `fdc_open_image` (alongside the MSA
+  `$0E0F` check), then `stx_open` decodes to an anonymous tmpfile in
+  absolute .ST layout — the same pattern as MSA. Read-only: writes get
+  the WD1772 write-protect error. No save-state format change: the
+  image is re-opened (and re-decoded) from `img_name` on state load.
+- **Two track encodings supported**:
+  - *Simple tracks* (flags bit 0 clear — the ".ST-like" layout Pasti
+    writes for plain disks): sector data follows the 16-byte track
+    header directly, sectorCount x 512 bytes, sectors 1..N in order.
+  - *Complex tracks* (flags bit 0 set): 16-byte sector descriptors
+    (data offset relative to the data area, address track/head/number,
+    size code, flags) followed by the sector data area. Descriptor
+    offsets are honored, so sectors stored out of order decode
+    correctly. Track-flags bit 5 (readTime semantics) is ignored — it
+    does not change the data layout.
+- **Geometry** comes from the records: spt = max sector number, heads
+  from the side bit (track number bit 7), tracks = max cylinder + 1;
+  missing sectors/tracks are zero-filled.
+- **Rejected with a clear stderr error** (features this emulator
+  cannot represent): raw MFM track images (flags bit 6), fuzzy masks
+  and fuzzy-byte sectors, deleted/RNF/CRC-error sectors, non-512-byte
+  sector sizes, timing records (revision 2 variable bit rate), and
+  corrupt record sizes/offsets. Copy-protected images therefore fail
+  to open with a message naming the feature and track — protection
+  emulation (fuzzy bits, weak sectors, variable bit rate) is a
+  separate future milestone that needs FDC-level support.
+- Records are advanced by the record size field (Pasti pads track
+  images to even boundaries; the record size is authoritative).
+
+**Tests**: `tests/test_fdc.c` gained `test_stx()` — a synthetic image
+mixing simple and complex tracks (including a reversed data area and
+track-flags bit 5 set), DMA read-back on both sides, geometry checks,
+write-protect error, state round-trip (re-decode on load), and 10
+rejection cases (truncated header, track image, fuzzy mask, fuzzy
+sector, RNF, CRC error, timing, size code, bad record size, no
+sectors). Pascal mirror in `st_fdc.pas` (named temp file like MSA) +
+`pascal/tests/test_fdc.pas`. All 12 C suites pass, goldens unchanged.
