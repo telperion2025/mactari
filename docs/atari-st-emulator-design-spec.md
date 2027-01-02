@@ -133,7 +133,7 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 - Command/status (R/W `0xFF8606` when DMA mode off), track, sector, data registers.
 - Commands: restore, seek, step, step-in, step-out, read sector, write sector, read address, force interrupt, read track, write track.
 - Status bits: motor on, busy, DRQ, etc. Motor-on timing matters for some loaders.
-- Sector size 512 bytes standard; support 128–1024 via sector-length bits.
+- Sector size 512 bytes standard; support 128–1024 via sector-length bits. *(Done for STX descriptor tracks — DEVLOG §27: size codes 0-3 = 128/256/512/1024 bytes, Hatari `128 << (ID_Size & 3)` semantics.)*
 
 ### 7.2 DMA controller (`0xFF8606`/`0xFF8609`)
 - Mode register (`0xFF8606` write with A1=1... actual decode: `0xFF8606` = FDC access when bit patterns; `0xFF8609` = DMA mode/control).
@@ -144,7 +144,7 @@ Reset vector and initial SSP are read from `0x000000/0x000004` (RAM), which TOS 
 ### 7.3 Disk image formats
 - `.ST` (raw sector image, 9 sectors/track, 80 tracks, 1–2 sides) — **done**, read/write
 - `.MSA` (Magic Shadow Archiver, with track compression) — **done, read-only**: magic-detected on open, RLE-decoded to a temp raw image in absolute .ST layout, geometry from the header, writes return the WD1772 write-protect error (DEVLOG §16)
-- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games) — container support delivered read-only (DEVLOG §21: simple tracks and sector-descriptor tracks decoded to .ST layout); phase 1 protection features delivered (DEVLOG §23: RNF/CRC-error/deleted-mark status bits and fuzzy bytes on sector reads); phase 2 delivered (DEVLOG §24: raw MFM track images, READ TRACK and READ ADDRESS with mastered ID fields); phase 3 delivered (DEVLOG §25: variable bit rate via revision-2 timing tables, revision-0 default table and whole-sector ReadTime); FDC gaps closed (DEVLOG §26: absent-sector RNF on descriptor tracks, WRITE TRACK save buffer with READ TRACK read-back on `.STX`, lost-data rejection on `.ST`/`.MSA`) — all planned phases complete (see §17)
+- `.STX` (Pasti format, fuzzy sectors, multiple revolutions — required for many copy-protected games) — container support delivered read-only (DEVLOG §21: simple tracks and sector-descriptor tracks decoded to .ST layout); phase 1 protection features delivered (DEVLOG §23: RNF/CRC-error/deleted-mark status bits and fuzzy bytes on sector reads); phase 2 delivered (DEVLOG §24: raw MFM track images, READ TRACK and READ ADDRESS with mastered ID fields); phase 3 delivered (DEVLOG §25: variable bit rate via revision-2 timing tables, revision-0 default table and whole-sector ReadTime); FDC gaps closed (DEVLOG §26: absent-sector RNF on descriptor tracks, WRITE TRACK save buffer with READ TRACK read-back on `.STX`, lost-data rejection on `.ST`/`.MSA`); variable sector sizes delivered (DEVLOG §27: 128 << (ID_Size & 3), 128-1024-byte sectors with size-aware DMA, fuzzy, timing and track synthesis) — all planned phases complete (see §17)
 - Write support for `.ST`; `.MSA` read-only (re-encoding RLE on write is out of scope); `.STX` sector writes stay read-only (WRITE TRACK is emulated in a host-side save buffer, not persisted to the image).
 - Geometry autodetect from image size (`.ST`) or header (`.MSA`); support 2 drives (A:, B:) and toggle.
 
@@ -274,7 +274,7 @@ Emulation must boot unmodified TOS 1.04 (PAL) as the primary acceptance test. BI
 ## 17. Open Questions / Risks
 
 - The MFP vector table in §8.2 is pinned to the canonical assignments and cross-checked against Hatari/TOS, but should still be re-validated on real hardware or against a reference emulator during M5 — highest residual risk for boot correctness.
-- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6. *(Precise FDC timing delivered — DEVLOG §20; `.STX` containers delivered read-only — DEVLOG §21; protection phase 1 — RNF/CRC/deleted status bits + fuzzy bytes — delivered — DEVLOG §23; phase 2 — raw track images + READ TRACK/READ ADDRESS — delivered — DEVLOG §24; phase 3 — variable bit rate — delivered — DEVLOG §25; FDC gaps — absent-sector RNF + WRITE TRACK — delivered — DEVLOG §26.)*
+- Copy-protected titles need `.STX` and precise FDC timing (index pulse, WD1772 DRQ timing) — schedule after M6. *(Precise FDC timing delivered — DEVLOG §20; `.STX` containers delivered read-only — DEVLOG §21; protection phase 1 — RNF/CRC/deleted status bits + fuzzy bytes — delivered — DEVLOG §23; phase 2 — raw track images + READ TRACK/READ ADDRESS — delivered — DEVLOG §24; phase 3 — variable bit rate — delivered — DEVLOG §25; FDC gaps — absent-sector RNF + WRITE TRACK — delivered — DEVLOG §26; variable sector sizes — delivered — DEVLOG §27.)*
 - High-res mono mode requires separate 71 Hz output path or host-side mode switch. *(Done — DEVLOG §19: `--mono` selects the 71 Hz high-res mode: GPIP7 mono detect, 224 cycles/line x 501 lines, 640x400 1bpp rendering; EmuTOS boots its mono desktop.)*
 - RTC (RP5C01) presence varies by board revision; make optional.
 
