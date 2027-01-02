@@ -19,7 +19,7 @@ static void usage(const char *p) {
         "          [--frames N] [--cycles N] [--ppm FILE] [--audio FILE] [--trace]\n"
         "          [--save-state FILE] [--load-state FILE] [--debug]\n"
         "          [--serial-tx FILE] [--serial-rx FILE] [--serial-loopback]\n"
-        "          [--realtime|--warp] [--scale N] [--gui]\n"
+        "          [--realtime|--warp] [--scale N] [--gui] [--crt] [--keymap FILE]\n"
         "          [--bench CYCLES]   run a DBRA stress loop and report emulated MHz\n"
         "config file: key=value lines (# comments); keys match long options without '--'\n"
         "precedence: defaults < config file < command line\n", p);

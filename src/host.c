@@ -92,6 +92,12 @@ static int hconfig_set(HostConfig *c, const char *key, const char *val) {
         if (parse_bool(val, &b) != 0) return -1;
         c->debug = b;
     }
+    else if (!strcmp(key, "crt")) {
+        int b;
+        if (parse_bool(val, &b) != 0) return -1;
+        c->crt = b;
+    }
+    else if (!strcmp(key, "keymap")) copy_path(c->keymap, val);
     else if (!strcmp(key, "gui")) {
         if (parse_bool(val, &b) != 0) return -1;
         c->gui = b;
@@ -195,6 +201,8 @@ int hconfig_parse_args(HostConfig *c, int argc, char **argv) {
         else if (!strcmp(argv[i], "--serial-loopback")) c->serial_loopback = 1;
         else if (!strcmp(argv[i], "--debug")) c->debug = 1;
         else if (!strcmp(argv[i], "--gui")) c->gui = 1;
+        else if (!strcmp(argv[i], "--crt")) c->crt = 1;
+        else if (!strcmp(argv[i], "--keymap") && i + 1 < argc) copy_path(c->keymap, argv[++i]);
         else if (!strcmp(argv[i], "--trace")) { } /* accepted, no-op */
         else if (!strcmp(argv[i], "--realtime")) { c->realtime = 1; c->realtime_set = 1; }
         else if (!strcmp(argv[i], "--warp")) { c->realtime = 0; c->realtime_set = 1; }
