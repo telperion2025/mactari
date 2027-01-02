@@ -15,12 +15,33 @@
 #define STX_SECTOR_FUZZY    0x80
 #define STX_NO_FUZZY        0xFFFFFFFFu
 
+/* STX track-record flags (header word at offset 10) */
+#define STX_TRACK_SECTORS   0x01   /* sector descriptor block present */
+#define STX_TRACK_IMAGE     0x40   /* raw MFM track image present */
+#define STX_TRACK_IMAGE_SYNC 0x80  /* image preceded by a sync-position word */
+#define STX_RAW_NONE        0xFFFFFFFFu
+
 /* Per-sector protection metadata for STX images (host state: rebuilt
  * from img_name on state load, NOT serialized — no format change). */
 typedef struct StxSectorMeta {
     uint8_t  flags;      /* STX_SECTOR_* bits */
     uint32_t fuzzy_off;  /* byte offset into Fdc.stx_fuzzy[], or STX_NO_FUZZY */
+    /* ID field as mastered in the descriptor (READ ADDRESS returns these,
+     * which may deliberately disagree with the physical location) */
+    uint8_t  id_track, id_head, id_sector, id_size;
+    uint16_t id_crc;     /* big-endian in the file */
+    uint16_t bit_pos;    /* ID field bit position within the track */
+    uint8_t  id_valid;   /* 1 when a descriptor carried this sector */
 } StxSectorMeta;
+
+/* Per-track STX info (host state, indexed cyl*geom_heads + side) */
+typedef struct StxTrackInfo {
+    uint32_t raw_off;   /* raw image offset into Fdc.stx_track_blob, or STX_RAW_NONE */
+    uint16_t raw_size;  /* raw image bytes */
+    uint16_t sync_pos;  /* sync word position (STX_TRACK_IMAGE_SYNC), else 0 */
+    uint16_t mfm_size;  /* track header MFMSize (bits for simple tracks) */
+    uint8_t  is_simple; /* track record without a descriptor block */
+} StxTrackInfo;
 
 typedef struct Fdc {
     /* WD1772 state */
@@ -68,6 +89,11 @@ typedef struct Fdc {
     uint32_t       stx_meta_count[2];
     uint8_t       *stx_fuzzy[2];      /* fuzzy mask blob */
     uint32_t       stx_fuzzy_size[2];
+    StxTrackInfo  *stx_raw[2];        /* per-track raw image index */
+    uint32_t       stx_raw_count[2];
+    uint8_t       *stx_track_blob[2]; /* raw MFM track images */
+    uint32_t       stx_track_blob_size[2];
+    int            dma_next_sector;   /* READ ADDRESS: ID field being streamed */
 } Fdc;
 
 #define ST_SECTOR_SIZE 512
@@ -89,6 +115,15 @@ typedef struct Fdc {
 #define FDC_REV_MS         200.0   /* 300 RPM */
 #define FDC_SETTLE_MS      15.0    /* verify-flag head settle / E-flag delay */
 #define FDC_ID_LEAD_BYTES  40      /* ID field + data mark before first DRQ */
+
+/* standard track layout used to synthesize a track for READ TRACK when
+ * the image has no raw track dump (Hatari FDC_TRACK_LAYOUT_STANDARD_*) */
+#define FDC_TRACK_BYTES_STANDARD 6268
+#define FDC_GAP1  60              /* 0x4E track pre-gap */
+#define FDC_GAP2  12              /* 0x00 sector ID pre-gap */
+#define FDC_GAP3A 22              /* 0x4E sector ID post-gap */
+#define FDC_GAP3B 12              /* 0x00 sector data pre-gap */
+#define FDC_GAP4  40              /* 0x4E sector data post-gap */
 
 struct Machine;
 void fdc_reset(struct Machine *m);
