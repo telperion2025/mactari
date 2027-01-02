@@ -395,6 +395,7 @@ var
   raw_total, raw_base: LongWord;
   timing_words_total, timing_base, default_timing_off: LongWord;
   max_end, track_timing_words: LongWord;
+  ssize, copy, layout_total, run: LongWord;
   data_area, src, dest: Integer;
   track_data: Int64;
   hdr, img_size, img_hdr, revision: Integer;
@@ -554,16 +555,15 @@ begin
           if (snum >= 1) and (snum <= 32) and (snum > spt) then spt := snum;
           Continue;
         end;
+        { Hatari: SectorSize = 128 << (ID_Size and 3); high bits of the
+          size code are masked off (warning only there, silent here) }
+        ssize := LongWord(128) shl (scode and 3);
         off := stx_u32(buf, p + 16 + s * 16);
-        if off + ST_SECTOR > max_end then max_end := off + ST_SECTOR;
+        if off + ssize > max_end then max_end := off + ssize;
         if (sflags and STX_SECTOR_TIMING) <> 0 then
-          track_timing_words := track_timing_words + ST_SECTOR div 16;
-        if scode <> 2 then
-        begin
-          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
-            ': size code ', scode, ' not supported (need 512-byte sectors)');
-          Exit;
-        end;
+          track_timing_words := track_timing_words + ssize div 16;
+        if (sflags and STX_SECTOR_FUZZY) <> 0 then
+          fuzzy_needed := fuzzy_needed + ssize;
         if (snum < 1) or (snum > 32) then
         begin
           WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
@@ -573,8 +573,6 @@ begin
         if snum > spt then spt := snum;
         if (sflags and (STX_SECTOR_CRC or STX_SECTOR_DELETED or STX_SECTOR_FUZZY)) <> 0 then
           any_meta := True;
-        if (sflags and STX_SECTOR_FUZZY) <> 0 then
-          fuzzy_needed := fuzzy_needed + ST_SECTOR;
         end;
       end;
       if track_timing_words <> 0 then
@@ -696,15 +694,61 @@ begin
     end;
   end;
 
+  { sector-size layout (DEVLOG §27): when any descriptor exists every
+    slot gets an explicit offset+size in the decoded temp image so
+    variable-size sectors pack correctly; slots without a descriptor
+    keep 512-byte zero fill. Without descriptors the fixed .ST formula
+    applies (all simple tracks are 512-byte). }
+  layout_total := LongWord(tracks) * LongWord(heads) * LongWord(spt) * ST_SECTOR;
+  if f^.stx_meta[drive] <> nil then
+  begin
+    run := 0;
+    for i := 0 to Integer(f^.stx_meta_count[drive]) - 1 do
+      f^.stx_meta[drive][i].data_size := ST_SECTOR;
+    p := 16;
+    for t := 0 to track_count - 1 do
+    begin
+      rec_size := stx_u32(buf, p);
+      sector_count := stx_u16(buf, p + 8);
+      flags := stx_u16(buf, p + 10);
+      cyl := buf[p + 14] and $7F;
+      side := buf[p + 14] shr 7;
+      if (flags and STX_TRACK_SECTORS) <> 0 then
+        for s := 0 to sector_count - 1 do
+        begin
+          if ((buf[p + 16 + s * 16 + 14] and STX_SECTOR_RNF) <> 0) or
+             (buf[p + 16 + s * 16 + 10] < 1) or
+             (buf[p + 16 + s * 16 + 10] > spt) then Continue;
+          idx := LongWord(cyl * heads + side) * LongWord(spt) +
+            LongWord(buf[p + 16 + s * 16 + 10] - 1);
+          if idx < f^.stx_meta_count[drive] then
+            f^.stx_meta[drive][idx].data_size :=
+              Word(LongWord(128) shl (buf[p + 16 + s * 16 + 11] and 3));
+        end;
+      p := p + Integer(rec_size);
+    end;
+    for i := 0 to Integer(f^.stx_meta_count[drive]) - 1 do
+    begin
+      f^.stx_meta[drive][i].data_off := run;
+      run := run + LongWord(f^.stx_meta[drive][i].data_size);
+    end;
+    layout_total := run;
+  end;
+
   { pass 2: decode into a temp file in absolute .ST layout }
   tmp := stx_tmpname(drive);
   Assign(fout, tmp);
   {$I-} Rewrite(fout, 1); {$I+}
   if IOResult <> 0 then begin free_meta; Exit; end;
   FillChar(zero[0], ST_SECTOR, 0);
-  total := tracks * heads * spt;
-  for i := 0 to total - 1 do
-    BlockWrite(fout, zero[0], ST_SECTOR);
+  total := Integer(layout_total);
+  i := 0;
+  while i < total do
+  begin
+    if total - i < ST_SECTOR then n := total - i else n := ST_SECTOR;
+    BlockWrite(fout, zero[0], n);
+    i := i + n;
+  end;
 
   fuzzy_base := 0;
   raw_base := 0;
@@ -769,6 +813,7 @@ begin
       begin
         sflags := buf[p + 16 + s * 16 + 14];
         snum := buf[p + 16 + s * 16 + 10];
+        ssize := LongWord(128) shl (buf[p + 16 + s * 16 + 11] and 3);
         meta := nil;
         if (f^.stx_meta[drive] <> nil) and (snum >= 1) and (snum <= spt) then
         begin
@@ -805,14 +850,16 @@ begin
               descriptor order (Hatari) }
             meta^.flags := Byte(meta^.flags or STX_SECTOR_FUZZY);
             meta^.fuzzy_off := fuzzy_base + fuzzy_cur;
-            fuzzy_cur := fuzzy_cur + ST_SECTOR;
+            fuzzy_cur := fuzzy_cur + ssize;
           end;
         end;
         off := stx_u32(buf, p + 16 + s * 16);
-        if off + ST_SECTOR > max_end then max_end := off + ST_SECTOR;
+        if off + ssize > max_end then max_end := off + ssize;
         if (sflags and STX_SECTOR_TIMING) <> 0 then
-          track_timing_words := track_timing_words + ST_SECTOR div 16;
-        if Int64(data_area) + Int64(off) + ST_SECTOR >
+          track_timing_words := track_timing_words + ssize div 16;
+        copy := ssize;
+        if meta <> nil then copy := LongWord(meta^.data_size);
+        if Int64(data_area) + Int64(off) + Int64(copy) >
            Int64(p) + Int64(rec_size) then
         begin
           WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
@@ -823,8 +870,9 @@ begin
         end;
         src := data_area + Integer(off);
         dest := ((cyl * heads + side) * spt + (snum - 1)) * ST_SECTOR;
+        if meta <> nil then dest := Integer(meta^.data_off);
         Seek(fout, dest);
-        BlockWrite(fout, buf[src], ST_SECTOR);
+        BlockWrite(fout, buf[src], copy);
       end;
     end
     else
@@ -833,6 +881,12 @@ begin
       begin
         src := p + 16 + s * ST_SECTOR;
         dest := ((cyl * heads + side) * spt + s) * ST_SECTOR;
+        if f^.stx_meta[drive] <> nil then
+        begin
+          idx := LongWord(cyl * heads + side) * LongWord(spt) + LongWord(s);
+          if idx < f^.stx_meta_count[drive] then
+            dest := Integer(f^.stx_meta[drive][idx].data_off);
+        end;
         Seek(fout, dest);
         BlockWrite(fout, buf[src], ST_SECTOR);
       end;
@@ -872,7 +926,8 @@ begin
         if meta <> nil then
         begin
           meta^.timing_off := tbase;
-          tbase := tbase + ST_SECTOR div 16;
+          tbase := tbase + (LongWord(128) shl
+            (buf[p + 16 + s * 16 + 11] and 3)) div 16;
         end;
       end;
     end;
@@ -1076,10 +1131,31 @@ begin
 end;
 
 function sector_offset(f: PFdc; drive: Integer): Int64;
+var
+  meta: PStxSectorMeta;
 begin
+  meta := stx_meta_find(f, drive, f^.track, f^.cur_side, f^.sector);
+  if (meta <> nil) and (meta^.data_size <> 0) then
+  begin
+    Result := Int64(meta^.data_off);
+    Exit;
+  end;
   Result := (Int64(f^.track) * f^.geom_heads[drive] + f^.cur_side) *
             f^.geom_spt[drive] + (f^.sector - 1);
   Result := Result * ST_SECTOR;
+end;
+
+{ size in bytes of the current sector: the STX descriptor's
+  128 << (ID_Size and 3) when the drive has an STX layout, else 512 }
+function fdc_sector_size(f: PFdc; drive: Integer): LongWord;
+var
+  meta: PStxSectorMeta;
+begin
+  meta := stx_meta_find(f, drive, f^.track, f^.cur_side, f^.sector);
+  if (meta <> nil) and (meta^.data_size <> 0) then
+    Result := LongWord(meta^.data_size)
+  else
+    Result := ST_SECTOR;
 end;
 
 { ---- raw track images + READ TRACK / READ ADDRESS (DEVLOG §24) ---- }
@@ -1196,6 +1272,8 @@ var
   n: Integer;
   crc: Word;
   d: Integer;
+  data_off: Int64;
+  ssize: LongWord;
   m2: PStxSectorMeta;
 begin
   f := @m^.fdc;
@@ -1224,14 +1302,21 @@ begin
   for s := 1 to spt do
   begin
     off := (Int64(f^.track) * f^.geom_heads[f^.cur_drive] + f^.cur_side) * spt + (s - 1);
+    data_off := off * ST_SECTOR;
+    ssize := ST_SECTOR;
+    m2 := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, s);
     if (ti <> nil) and (ti^.has_descr <> 0) then
     begin
       { synthesize only sectors that actually have a descriptor
         (Hatari iterates the track's real sectors) }
-      m2 := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, s);
       if (m2 = nil) or (m2^.id_valid = 0) then Continue;
     end;
-    if p + 614 >= total then Break; { sector would not fit: pad (Hatari) }
+    if (m2 <> nil) and (m2^.data_size <> 0) then
+    begin
+      ssize := LongWord(m2^.data_size);
+      data_off := Int64(m2^.data_off);
+    end;
+    if p + 102 + ssize >= total then Break; { sector would not fit: pad (Hatari) }
     if pos < p + FDC_GAP2 then begin Result := $00; Exit; end;
     Inc(p, FDC_GAP2);
     if pos < p + 4 then
@@ -1253,29 +1338,29 @@ begin
       Exit;
     end;
     Inc(p, 4);
-    if pos < p + ST_SECTOR then
+    if pos < p + ssize then
     begin
       b := 0;
       if f^.present[f^.cur_drive] <> 0 then
       begin
-        Seek(f^.img[f^.cur_drive], off * ST_SECTOR + Int64(pos - p));
+        Seek(f^.img[f^.cur_drive], data_off + Int64(pos - p));
         BlockRead(f^.img[f^.cur_drive], b, 1, n);
       end;
       Result := b;
       Exit;
     end;
-    Inc(p, ST_SECTOR);
+    Inc(p, ssize);
     if pos < p + 2 then
     begin
       crc := $FFFF;
       for i := 0 to 2 do crc := fdc_crc16_update(crc, $A1);
       crc := fdc_crc16_update(crc, $FB);
-      for i := 0 to ST_SECTOR - 1 do
+      for i := 0 to Integer(ssize) - 1 do
       begin
         b := 0;
         if f^.present[f^.cur_drive] <> 0 then
         begin
-          Seek(f^.img[f^.cur_drive], off * ST_SECTOR + i);
+          Seek(f^.img[f^.cur_drive], data_off + i);
           BlockRead(f^.img[f^.cur_drive], b, 1, n);
         end;
         crc := fdc_crc16_update(crc, b);
@@ -1339,11 +1424,13 @@ function fdc_sector_byte_delay(m: PMachine; idx: LongWord): QWord;
 var
   f: PFdc;
   meta: PStxSectorMeta;
-  delay_fdc, w, b, total: LongWord;
+  delay_fdc, w, b, total, ssize: LongWord;
   cpu: QWord;
+  shift: Integer;
 begin
   f := @m^.fdc;
-  if idx >= ST_SECTOR then
+  ssize := fdc_sector_size(f, f^.cur_drive);
+  if idx >= ssize then
   begin
     Result := fdc_byte_cycles(m);
     Exit;
@@ -1360,7 +1447,10 @@ begin
   else if (meta <> nil) and (meta^.read_time <> 0) then
   begin
     total := LongWord(meta^.read_time) * 8; { us -> FDC cycles at 8 MHz }
-    delay_fdc := rint_shr(total * (idx + 1), 9) - rint_shr(total * idx, 9);
+    shift := 0;
+    while (LongWord(1) shl shift) < ssize do Inc(shift);
+    delay_fdc := rint_shr(total * (idx + 1), shift) -
+      rint_shr(total * idx, shift);
   end
   else
   begin
@@ -1531,7 +1621,7 @@ begin
   if meta <> nil then
     f^.status := Byte(f^.status or (meta^.flags and (STX_SECTOR_CRC or STX_SECTOR_DELETED)));
   Seek(f^.img[f^.cur_drive], sector_offset(f, f^.cur_drive) div 1);
-  f^.sector_bytes_left := ST_SECTOR;
+  f^.sector_bytes_left := Integer(fdc_sector_size(f, f^.cur_drive));
   f^.dma_active := 1;
   f^.drq := 1;
   { first byte after the rotational latency (media present) }
@@ -1551,7 +1641,7 @@ begin
     fdc_complete_cmd(m);
     Exit;
   end;
-  f^.sector_bytes_left := ST_SECTOR;
+  f^.sector_bytes_left := Integer(fdc_sector_size(f, f^.cur_drive));
   f^.dma_active := 1;
   f^.drq := 1;
   if f^.present[f^.cur_drive] <> 0 then
@@ -1839,7 +1929,8 @@ begin
       { gap before the next byte of a sector read (variable bit rate
         when the descriptor carries timing info) }
       f^.byte_cycle := m^.cycles + fdc_sector_byte_delay(m,
-        LongWord(ST_SECTOR - f^.sector_bytes_left) + 1)
+        (fdc_sector_size(f, f^.cur_drive) -
+         LongWord(f^.sector_bytes_left)) + 1)
     else
       f^.byte_cycle := m^.cycles + fdc_byte_cycles(m); { 32 us per byte }
     if f^.dma_dir = 0 then
@@ -1860,7 +1951,7 @@ begin
         if (meta <> nil) and ((meta^.flags and STX_SECTOR_FUZZY) <> 0) and
            (meta^.fuzzy_off <> STX_NO_FUZZY) then
         begin
-          i := ST_SECTOR - f^.sector_bytes_left;
+          i := Integer(fdc_sector_size(f, f^.cur_drive)) - f^.sector_bytes_left;
           if meta^.fuzzy_off + LongWord(i) < f^.stx_fuzzy_size[f^.cur_drive] then
           begin
             mask := f^.stx_fuzzy[f^.cur_drive][meta^.fuzzy_off + LongWord(i)];
@@ -1885,7 +1976,8 @@ begin
       begin
         pos := FilePos(f^.img[f^.cur_drive]);
         Seek(f^.img[f^.cur_drive],
-             sector_offset(f, f^.cur_drive) + (ST_SECTOR - f^.sector_bytes_left));
+             sector_offset(f, f^.cur_drive) +
+             (Integer(fdc_sector_size(f, f^.cur_drive)) - f^.sector_bytes_left));
         BlockWrite(f^.img[f^.cur_drive], b, 1);
         Seek(f^.img[f^.cur_drive], pos);
       end;

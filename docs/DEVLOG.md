@@ -952,5 +952,46 @@ eject freeing the buffer, and `.ST` WRITE TRACK → lost-data with the
 image still readable. Pascal mirrored in `pascal/tests/test_fdc.pas`.
 Full `make test`: 12/12 suites pass, zero warnings, `build/emutos.img`
 md5 unchanged; `make -C pascal integration-pass` fully green under
-fpc 3.2.2. Remaining known FDC gap: non-512-byte sectors (size codes
-0-3) are still rejected at load.
+fpc 3.2.2. (The non-512-byte sector gap noted here was closed by §27 below.)
+## 27. Variable sector sizes — 128 << (ID_Size & 3) (C + Pascal)
+
+Last planned FDC format gap: STX descriptor tracks may carry sectors
+of 128/256/512/1024 bytes (size codes 0-3). Semantics anchored against
+Hatari's `stx.c` (`SectorSize = 128 << (ID_Size & FDC_SECTOR_SIZE_MASK)`,
+high bits of the code masked off with only a warning there) and
+`fdc.c` (DMA `BytesToTransfer = 128 << (Next_LEN & 3)`).
+
+- **Layout pass**: when any descriptor exists, every slot gets an
+  explicit `data_off`/`data_size` in the decoded temp image
+  (`StxSectorMeta` gains both fields — host state, rebuilt on
+  open/state-load, save-state format unchanged). Descriptor sectors
+  get `128 << (code & 3)`; slots without a descriptor keep 512-byte
+  zero fill. Without any descriptor the fixed .ST formula applies
+  (simple tracks are 512-byte by definition). `sector_offset()` and
+  the new `fdc_sector_size()` are meta-aware.
+- **Everything follows the descriptor's size**: READ/WRITE SECTOR DMA
+  length, fuzzy mask consumption (SectorSize bytes per fuzzy sector,
+  descriptor order), timing-table words (SectorSize/16) and the
+  timing-record position (`max_end = DataOffset + SectorSize`),
+  ReadTime distribution shift (log2 of the size — all sizes are
+  powers of two), and READ TRACK synthesis (per-sector data length,
+  fit guard `102 + size`, data read at the slot's `data_off`).
+- READ ADDRESS keeps returning the mastered size code byte (high bits
+  included); only the size computation masks them. RNF sectors carry
+  no data and skip size handling, Hatari-exact.
+
+**Verification**: `tests/test_fdc.c` gains `test_stx_sectorsize()` — a
+4-track image with 128/256/512/1024-byte sectors, a high-bit size code
+(0x83 -> 1024 bytes, mastered code preserved), two fuzzy sectors
+(128+512-byte masks), and a 128-byte timing sector (8 words, word
+0x0100): layout offsets/sizes checked slot-by-slot, exact-length reads
+with DMA sentinels for every size, fuzzy bit stability, READ ADDRESS
+mastered size codes, READ TRACK synthesis checkpoints at the
+size-dependent positions, and a measured ~2x transfer-rate ratio for
+the timed 128-byte sector vs a plain one. The old "non-512 sector size
+rejected" negative test now covers data shorter than its size code
+(still rejected). Pascal mirrored in `pascal/tests/test_fdc.pas`.
+Full `make test`: 12/12 suites pass, zero warnings, `build/emutos.img`
+md5 unchanged; `make -C pascal integration-pass` fully green under
+fpc 3.2.2. With this, all planned STX/FDC format features are
+delivered.

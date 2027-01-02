@@ -266,6 +266,12 @@ type
       for the per-16-byte-block timing table, or STX_NO_TIMING }
     read_time: Word;
     timing_off: LongWord;
+    { variable sector sizes (DEVLOG §27): byte offset and length of this
+      slot's data in the decoded temp image. data_size = 128 << (id_size
+      and 3) for descriptor sectors, 512 for slots without one; 0 when
+      the drive has no STX layout (fixed .ST formula applies) }
+    data_off: LongWord;
+    data_size: Word;
   end;
 
   { Per-track STX info (host state, indexed cyl*geom_heads + side) }

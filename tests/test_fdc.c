@@ -213,7 +213,7 @@ static void test_stx(void) {
     fclose(f);
     CHECK(fdc_open_image(m, 0, bad) == -1);
 
-    f = fopen(bad, "wb");                       /* non-512 sector size */
+    f = fopen(bad, "wb");                       /* data shorter than the size code */
     stx_file_header(f, 1);
     stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0, 3);
     fclose(f);
@@ -1221,6 +1221,214 @@ static void test_fdc_gaps(void) {
     remove(stpath);
 }
 
+/* ---- variable sector sizes: 128 << (ID_Size & 3) (DEVLOG §27) ---- */
+/* descriptor track with per-sector size codes; data offsets pack each
+ * sector's 128 << (code & 3) bytes; optional fuzzy mask between the
+ * descriptors and the data area */
+static void stx_sized_track(FILE *f, int cyl, int side, int n,
+                            const uint8_t *codes, const uint8_t *fills,
+                            const uint8_t *sflags,
+                            const uint8_t *mask, uint32_t mask_len) {
+    uint32_t data_len = 0, rec_size, off = 0;
+    uint8_t buf[1024];
+    int i;
+    for (i = 0; i < n; i++)
+        if (!(sflags[i] & STX_SECTOR_RNF)) data_len += 128u << (codes[i] & 3);
+    rec_size = 16 + (uint32_t)n * 16 + mask_len + data_len;
+    put32le(f, rec_size);
+    put32le(f, mask_len);
+    put16le(f, (uint16_t)n);
+    put16le(f, 1);              /* flags: sector descriptors */
+    put16le(f, 0);              /* track length */
+    fputc(cyl | (side << 7), f);
+    fputc(0, f);
+    for (i = 0; i < n; i++) {
+        put32le(f, (sflags[i] & STX_SECTOR_RNF) ? 0xDEADBEEFu : off);
+        put16le(f, 0); put16le(f, 0);
+        fputc(cyl, f); fputc(side, f);
+        fputc(i + 1, f); fputc(codes[i], f);
+        put16le(f, 0);
+        fputc(sflags[i], f); fputc(0, f);
+        if (!(sflags[i] & STX_SECTOR_RNF)) off += 128u << (codes[i] & 3);
+    }
+    if (mask_len) fwrite(mask, 1, mask_len, f);
+    for (i = 0; i < n; i++) {
+        uint32_t sz = 128u << (codes[i] & 3);
+        if (sflags[i] & STX_SECTOR_RNF) continue;
+        memset(buf, fills[i], sz);
+        fwrite(buf, 1, sz, f);
+    }
+}
+
+static void clear_sent(Machine *m, uint32_t addr, int len) {
+    int i;
+    for (i = 0; i < len; i++) bus_write8(m, addr + (uint32_t)i, 0xEE);
+}
+
+static void test_stx_sectorsize(void) {
+    const char *path = "/tmp/test_fdc_size.stx";
+    Machine *m;
+    FILE *f;
+    int i, k, next;
+    double plain, timed;
+    uint8_t codes[4] = { 0, 1, 2, 3 };
+    uint8_t fills[4] = { 0x11, 0x22, 0x33, 0x44 };
+    uint8_t sflags4[4] = { 0, 0, 0, 0 };
+    uint8_t code1[1] = { 0x83 }; /* high bits masked: & 3 -> 1024 bytes */
+    uint8_t fill1[1] = { 0x55 };
+    uint8_t sflags1[1] = { 0 };
+    uint8_t codes2[2] = { 0, 2 };
+    uint8_t fills2[2] = { 0xAB, 0xCD };
+    uint8_t sflags2[2] = { STX_SECTOR_FUZZY, STX_SECTOR_FUZZY };
+    uint8_t mask[640];
+    uint8_t buf[1024];
+    StxSectorMeta *meta;
+
+    memset(mask, 0x0F, 128);       /* sector 1: low nibble stable */
+    memset(mask + 128, 0xF0, 512); /* sector 2: high nibble stable */
+
+    f = fopen(path, "wb");
+    stx_file_header(f, 4);
+    stx_sized_track(f, 0, 0, 4, codes, fills, sflags4, NULL, 0);   /* t0s0 */
+    stx_sized_track(f, 1, 0, 1, code1, fill1, sflags1, NULL, 0);    /* t1s0 */
+    stx_sized_track(f, 2, 0, 2, codes2, fills2, sflags2, mask, sizeof mask); /* t2s0 */
+    /* t3s0: one 128-byte sector with an 8-word timing table (word
+     * 0x0100 -> ~2x slow blocks), record at track_data + max_end(128) */
+    put32le(f, 16 + 16 + 128 + 4 + 16);
+    put32le(f, 0);
+    put16le(f, 1);
+    put16le(f, 1);
+    put16le(f, 0);
+    fputc(3, f); fputc(0, f);
+    put32le(f, 0);                 /* data offset */
+    put16le(f, 0); put16le(f, 0);
+    fputc(3, f); fputc(0, f); fputc(1, f); fputc(0, f); /* size code 0 */
+    put16le(f, 0);
+    fputc(STX_SECTOR_TIMING, f); fputc(0, f);
+    memset(buf, 0x66, 128); fwrite(buf, 1, 128, f);
+    put16le(f, 5); put16le(f, 16); /* timing descriptor: 8 words */
+    for (i = 0; i < 8; i++) { fputc(0x01, f); fputc(0x00, f); }
+    fclose(f);
+
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * */
+    machine_reset(m);
+
+    CHECK(fdc_open_image(m, 0, path) == 0);
+    CHECK(m->fdc.geom_spt[0] == 4 && m->fdc.geom_heads[0] == 1 &&
+          m->fdc.geom_tracks[0] == 4);
+
+    /* layout pass: per-slot offset+size in the decoded temp image
+     * (slot idx = cyl*4 + sector-1; heads=1, spt=4) */
+    meta = m->fdc.stx_meta[0];
+    CHECK(meta != NULL && m->fdc.stx_meta_count[0] == 16);
+    CHECK(meta[0].data_size == 128 && meta[0].data_off == 0);
+    CHECK(meta[1].data_size == 256 && meta[1].data_off == 128);
+    CHECK(meta[2].data_size == 512 && meta[2].data_off == 384);
+    CHECK(meta[3].data_size == 1024 && meta[3].data_off == 896);
+    CHECK(meta[4].data_size == 1024 && meta[4].data_off == 1920);
+    CHECK(meta[4].id_size == 0x83); /* mastered code kept, size masked */
+    CHECK(meta[8].data_size == 128 && meta[8].data_off == 4480);
+    CHECK(meta[9].data_size == 512 && meta[9].data_off == 4608);
+    CHECK(meta[12].data_size == 128 && meta[12].data_off == 6144);
+    /* fuzzy mask consumed SectorSize bytes per fuzzy sector (Hatari) */
+    CHECK(meta[8].fuzzy_off == 0 && meta[9].fuzzy_off == 128);
+    /* timing table: 128/16 = 8 words for the 128-byte sector */
+    CHECK(m->fdc.stx_timing_size[0] == 8 && meta[12].timing_off == 0);
+
+    /* reads transfer exactly the descriptor's size */
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);         /* 128 bytes */
+    for (i = 0; i < 128; i++) CHECK(bus_read8(m, 0x4000 + i) == 0x11);
+    CHECK(bus_read8(m, 0x4080) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0 && m->fdc.irq == 1);
+
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 0, 2, 0x40);         /* 256 bytes */
+    for (i = 0; i < 256; i++) CHECK(bus_read8(m, 0x4000 + i) == 0x22);
+    CHECK(bus_read8(m, 0x4100) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 0, 3, 0x40);         /* 512 bytes */
+    for (i = 0; i < 512; i++) CHECK(bus_read8(m, 0x4000 + i) == 0x33);
+    CHECK(bus_read8(m, 0x4200) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 0, 4, 0x40);         /* 1024 bytes */
+    for (i = 0; i < 1024; i++) CHECK(bus_read8(m, 0x4000 + i) == 0x44);
+    CHECK(bus_read8(m, 0x4400) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 1, 1, 0x40);         /* t1s0: 1024 bytes */
+    for (i = 0; i < 1024; i++) CHECK(bus_read8(m, 0x4000 + i) == 0x55);
+    CHECK(bus_read8(m, 0x4400) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    /* fuzzy sectors: exact length + masked bits stable */
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 2, 1, 0x40);         /* 128-byte fuzzy */
+    for (i = 0; i < 128; i++)
+        CHECK((bus_read8(m, 0x4000 + i) & 0x0F) == 0x0B);
+    CHECK(bus_read8(m, 0x4080) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 2, 2, 0x40);         /* 512-byte fuzzy */
+    for (i = 0; i < 512; i++)
+        CHECK((bus_read8(m, 0x4000 + i) & 0xF0) == 0xC0);
+    CHECK(bus_read8(m, 0x4200) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    clear_sent(m, 0x4000, 0x1800);
+    fdc_read_sector(m, 0x01, 3, 1, 0x40);         /* timing sector */
+    for (i = 0; i < 128; i++) CHECK(bus_read8(m, 0x4000 + i) == 0x66);
+    CHECK(bus_read8(m, 0x4080) == 0xEE);
+    CHECK((m->fdc.status & 0x38) == 0);
+
+    /* READ ADDRESS returns the mastered size code of the next sector */
+    for (k = 0; k < 4; k++) {
+        clear_sent(m, 0x6000, 16);
+        fdc_type3(m, 0x01, 0, 0xC0, 0x60, 4000000);
+        CHECK(m->fdc.irq == 1);
+        next = m->fdc.dma_next_sector;
+        CHECK(next >= 1 && next <= 4);
+        CHECK(bus_read8(m, 0x6002) == next);
+        CHECK(bus_read8(m, 0x6003) == codes[next - 1]);
+    }
+
+    /* READ TRACK synthesis uses each sector's size (data at
+     * 120/350/708/1322, GAP5 padding from 2388) */
+    clear_sent(m, 0x6000, 0x2000);
+    fdc_type3(m, 0x01, 0, 0xE0, 0x60, 6000000);
+    CHECK(m->fdc.irq == 1);
+    CHECK(bus_read8(m, 0x6000 + 120) == 0x11);
+    CHECK(bus_read8(m, 0x6000 + 247) == 0x11);
+    CHECK(bus_read8(m, 0x6000 + 350) == 0x22);
+    CHECK(bus_read8(m, 0x6000 + 605) == 0x22);
+    CHECK(bus_read8(m, 0x6000 + 708) == 0x33);
+    CHECK(bus_read8(m, 0x6000 + 1219) == 0x33);
+    CHECK(bus_read8(m, 0x6000 + 1322) == 0x44);
+    CHECK(bus_read8(m, 0x6000 + 2345) == 0x44);
+    CHECK(bus_read8(m, 0x6000 + 2400) == 0x4E);
+    CHECK(bus_read8(m, 0x6000 + 6267) == 0x4E);
+
+    /* variable bit rate scales with the sector size: the 128-byte
+     * timing sector (word 0x0100) reads at ~2x the plain 128-byte rate */
+    plain = (double)measure_read(m, 0x01, 0, 1, 0x60) / 128.0;
+    timed = (double)measure_read(m, 0x01, 3, 1, 0x60) / 128.0;
+    CHECK(plain > 250.0 && plain < 265.0);
+    CHECK(timed / plain > 1.8 && timed / plain < 2.2);
+
+    CHECK(fdc_eject_image(m, 0) == 0);
+    machine_destroy(m);
+    remove(path);
+}
+
 int main(void) {
     /* build a 720KB .ST image: sector 1 (track 0, side 0, sector 1) filled with 0x5A */
     const char *path = "/tmp/test_fdc.st";
@@ -1393,6 +1601,7 @@ int main(void) {
     test_stx_timing();
     test_precise_timing();
     test_fdc_gaps();
+    test_stx_sectorsize();
 
     machine_destroy(m);
     remove(path);

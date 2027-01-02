@@ -38,6 +38,12 @@ typedef struct StxSectorMeta {
      * for the per-16-byte-block timing table, or STX_NO_TIMING */
     uint16_t read_time;
     uint32_t timing_off;
+    /* variable sector sizes (DEVLOG §27): byte offset and length of this
+     * slot's data in the decoded temp image. data_size = 128 << (id_size
+     * & 3) for descriptor sectors, 512 for slots without one; 0 when the
+     * drive has no STX layout (fixed .ST formula applies) */
+    uint32_t data_off;
+    uint16_t data_size;
 } StxSectorMeta;
 
 /* Per-track STX info (host state, indexed cyl*geom_heads + side) */
