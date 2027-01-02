@@ -207,7 +207,7 @@ static void test_stx(void) {
     fclose(f);
     CHECK(fdc_open_image(m, 0, bad) == -1);
 
-    f = fopen(bad, "wb");                       /* timing record */
+    f = fopen(bad, "wb");                       /* timing flag but no timing data */
     stx_file_header(f, 1);
     stx_complex_track(f, 0, 0, 1, 0x5A, 0, 0, 0x01, 2);
     fclose(f);
@@ -460,12 +460,14 @@ static void stx_raw_track(FILE *f, int cyl, int side, int n,
                           uint16_t mfm_size, uint16_t flags,
                           const uint8_t *image, uint16_t image_len,
                           uint16_t sync_pos) {
-    uint32_t data_len = 0, rec_size, off = 0;
+    uint32_t data_len = 0, rec_size, off;
     uint16_t hdr = (flags & 0x80) ? 4 : 2;
     int i;
     for (i = 0; i < n; i++)
         if (!(sec[i].flags & STX_SECTOR_RNF)) data_len += 512;
     rec_size = 16 + (uint32_t)n * 16 + ((flags & 0x40) ? hdr + image_len : 0) + data_len;
+    /* DataOffsets are relative to track_data (before the image header) */
+    off = (flags & 0x40) ? (uint32_t)(hdr + image_len) : 0;
     put32le(f, rec_size);
     put32le(f, 0);              /* fuzzy mask */
     put16le(f, (uint16_t)n);
@@ -740,6 +742,203 @@ static void test_stx_rawtrack(void) {
     remove(bad);
 }
 
+/* ---- STX phase 3: variable bit rate — timing tables + ReadTime (DEVLOG §25) ---- */
+struct timing_sector {
+    uint8_t num, flags, fill;
+    uint16_t read_time;     /* us, 0 = standard */
+    int      has_table;     /* timing flag + 32-word table */
+    uint16_t table_word;    /* word value for all 32 blocks */
+};
+
+/* complex track (revision 2) with per-sector ReadTime and an optional
+ * timing record after the sector data (4-byte descriptor + big-endian
+ * words, 32 words per timing-flagged sector, in descriptor order) */
+static void stx_timing_track(FILE *f, int cyl, int side, int n,
+                             const struct timing_sector *sec) {
+    uint32_t data_len = 0, rec_size, off = 0, timing_words = 0;
+    int i;
+    for (i = 0; i < n; i++) {
+        data_len += 512;
+        if (sec[i].has_table) timing_words += 32;
+    }
+    rec_size = 16 + (uint32_t)n * 16 + data_len +
+               (timing_words ? 4 + timing_words * 2 : 0);
+    put32le(f, rec_size);
+    put32le(f, 0);              /* fuzzy mask */
+    put16le(f, (uint16_t)n);
+    put16le(f, 1);              /* flags: sector descriptors */
+    put16le(f, 6268);           /* MFM size */
+    fputc(cyl | (side << 7), f);
+    fputc(0, f);
+    for (i = 0; i < n; i++) {
+        put32le(f, off);
+        put16le(f, 100);        /* bit position */
+        put16le(f, sec[i].read_time);
+        fputc(cyl, f); fputc(side, f);
+        fputc(sec[i].num, f); fputc(2, f);
+        put16le(f, 0);          /* ID CRC */
+        fputc(sec[i].flags, f); fputc(0, f);
+        off += 512;
+    }
+    for (i = 0; i < n; i++) {
+        uint8_t buf[512];
+        memset(buf, sec[i].fill, 512);
+        fwrite(buf, 1, 512, f);
+    }
+    if (timing_words) {
+        put16le(f, 5);          /* timing flags */
+        put16le(f, (uint16_t)(timing_words * 2)); /* timing size */
+        for (i = 0; i < n; i++) {
+            int w;
+            if (!sec[i].has_table) continue;
+            for (w = 0; w < 32; w++) {
+                fputc((uint8_t)(sec[i].table_word >> 8), f); /* big-endian */
+                fputc((uint8_t)(sec[i].table_word & 0xFF), f);
+            }
+        }
+    }
+}
+
+/* read a sector and measure the transfer phase (first DMA byte -> IRQ),
+ * which cancels the rotational latency */
+static uint64_t measure_read(Machine *m, int porta, int track, int sector, int dma_mid) {
+    uint64_t t0 = 0, t1;
+    uint64_t guard = m->cycles + 60000000;
+    int i;
+    for (i = 0; i < 512; i++) bus_write8(m, 0x6000 + i, 0xEE);
+    fdc_set_porta(m, porta);
+    fdc_write(m, 0xFF8609, 0x00);
+    fdc_write(m, 0xFF860B, dma_mid);
+    fdc_write(m, 0xFF860D, 0x00);
+    fdc_write(m, 0xFF8606, 0x82); fdc_write(m, 0xFF8604, track);
+    fdc_write(m, 0xFF8606, 0x84); fdc_write(m, 0xFF8604, sector);
+    m->fdc.irq = 0;
+    fdc_write(m, 0xFF8606, 0x80); fdc_write(m, 0xFF8604, 0x80);
+    while (!t0 && m->cycles < guard) {
+        machine_run(m, 64);
+        if (bus_read8(m, 0x6000) != 0xEE) t0 = m->cycles;
+    }
+    while (!m->fdc.irq && m->cycles < guard) machine_run(m, 64);
+    t1 = m->cycles;
+    return t1 - t0;
+}
+
+static void test_stx_timing(void) {
+    const char *path = "/tmp/test_fdc_vbr.stx";
+    const char *rev0 = "/tmp/test_fdc_vbr_rev0.stx";
+    const char *bad = "/tmp/test_fdc_vbr_bad.stx";
+    Machine *m;
+    FILE *f;
+    double plain, timed, rt, rev0_rate;
+    struct timing_sector sec[3] = {
+        { 1, 0,                0x5A, 0,    0, 0    }, /* standard rate */
+        { 2, STX_SECTOR_TIMING, 0xC3, 0,    1, 0x100 }, /* 2x slow blocks */
+        { 3, 0,                0x7E, 8192, 0, 0    }, /* ReadTime: half rate */
+    };
+
+    f = fopen(path, "wb");
+    stx_file_header(f, 1);      /* writes revision 2 */
+    stx_timing_track(f, 0, 0, 3, sec);
+    fclose(f);
+
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE); /* bra.s * */
+    machine_reset(m);
+
+    CHECK(fdc_open_image(m, 0, path) == 0);
+    CHECK(m->fdc.stx_timing[0] != NULL && m->fdc.stx_timing_size[0] == 32);
+    CHECK(m->fdc.stx_meta[0] != NULL);
+    CHECK(m->fdc.stx_meta[0][0].timing_off == STX_NO_TIMING);
+    CHECK(m->fdc.stx_meta[0][1].timing_off == 0);
+    CHECK(m->fdc.stx_meta[0][1].read_time == 0);
+    CHECK(m->fdc.stx_meta[0][2].timing_off == STX_NO_TIMING);
+    CHECK(m->fdc.stx_meta[0][2].read_time == 8192);
+    CHECK(m->fdc.stx_timing[0][0] == 0x100); /* big-endian converted */
+
+    /* data still lands correctly on timed sectors */
+    fdc_read_sector(m, 0x01, 0, 2, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0xC3);
+    CHECK(bus_read8(m, 0x4000 + 511) == 0xC3);
+
+    /* transfer-rate ratios (rotational latency cancels out) */
+    plain = (double)measure_read(m, 0x01, 0, 1, 0x60) / 512.0;
+    timed = (double)measure_read(m, 0x01, 0, 2, 0x60) / 512.0;
+    rt    = (double)measure_read(m, 0x01, 0, 3, 0x60) / 512.0;
+    CHECK(plain > 250.0 && plain < 265.0);            /* ~257 cycles/byte PAL */
+    CHECK(timed / plain > 1.8 && timed / plain < 2.2); /* word 0x100 -> ~2x */
+    CHECK(rt / plain > 0.4 && rt / plain < 0.6);       /* 8192us -> ~0.5x */
+
+    CHECK(fdc_eject_image(m, 0) == 0);
+    CHECK(m->fdc.stx_timing[0] == NULL);
+    machine_destroy(m);
+    remove(path);
+
+    /* revision-0 file: timing flag uses the fixed default table
+     * (Hatari TimingDataDefault) and needs no timing data in the file */
+    f = fopen(rev0, "wb");
+    fwrite("RSY\0", 1, 4, f);
+    put16le(f, 3); put16le(f, 1); put16le(f, 0);
+    fputc(1, f);                  /* track count */
+    fputc(0, f);                  /* revision 0 */
+    put32le(f, 0);
+    {
+        struct timing_sector rsec[1] = { { 1, STX_SECTOR_TIMING, 0x99, 0, 1, 0 } };
+        /* builder writes a timing record; strip it by declaring a
+           smaller record size: rev 0 needs no timing data */
+        stx_timing_track(f, 0, 0, 1, rsec);
+    }
+    fclose(f);
+    /* patch the record size to exclude the timing record */
+    {
+        long sz;
+        f = fopen(rev0, "r+b");
+        fseek(f, 16, SEEK_SET);
+        sz = 16 + 16 + 512;       /* header + 1 descriptor + data */
+        put32le(f, (uint32_t)sz);
+        fclose(f);
+    }
+    m = machine_create(1, 512 * 1024);
+    bus_write32(m, 0, 0x8000);
+    bus_write32(m, 4, 0x1000);
+    bus_write16(m, 0x1000, 0x60FE);
+    machine_reset(m);
+    CHECK(fdc_open_image(m, 0, rev0) == 0);
+    CHECK(m->fdc.stx_timing[0] != NULL && m->fdc.stx_timing_size[0] == 32);
+    CHECK(m->fdc.stx_meta[0][0].timing_off == 0); /* shared default table */
+    CHECK(m->fdc.stx_timing[0][0] == 0x7f);       /* default table word */
+    fdc_read_sector(m, 0x01, 0, 1, 0x40);
+    CHECK(bus_read8(m, 0x4000) == 0x99);
+    rev0_rate = (double)measure_read(m, 0x01, 0, 1, 0x60) / 512.0;
+    CHECK(rev0_rate / plain > 0.8 && rev0_rate / plain < 1.2); /* ~standard avg */
+    machine_destroy(m);
+    remove(rev0);
+
+    /* revision-2 image whose timing data exceeds the record: corrupt */
+    f = fopen(bad, "wb");
+    stx_file_header(f, 1);
+    put32le(f, 16 + 16 + 512 + 4 + 8); /* record claims 8 bytes of table */
+    put32le(f, 0);
+    put16le(f, 1);
+    put16le(f, 1);
+    put16le(f, 6268);
+    fputc(0, f); fputc(0, f);
+    put32le(f, 0);                 /* data offset */
+    put16le(f, 100); put16le(f, 0);
+    fputc(0, f); fputc(0, f); fputc(1, f); fputc(2, f);
+    put16le(f, 0);
+    fputc(STX_SECTOR_TIMING, f); fputc(0, f);
+    { uint8_t buf[512]; memset(buf, 0x55, 512); fwrite(buf, 1, 512, f); }
+    put16le(f, 5); put16le(f, 16); /* timing descriptor */
+    { uint8_t b[8] = {0}; fwrite(b, 1, 8, f); } /* only 8 of 64 bytes */
+    fclose(f);
+    m = machine_create(1, 512 * 1024);
+    CHECK(fdc_open_image(m, 0, bad) == -1);
+    machine_destroy(m);
+    remove(bad);
+}
+
 static void test_precise_timing(void) {
     const char *path = "/tmp/test_fdc_timing.st";
     FILE *f = fopen(path, "wb");
@@ -1001,6 +1200,7 @@ int main(void) {
     test_stx();
     test_stx_protection();
     test_stx_rawtrack();
+    test_stx_timing();
     test_precise_timing();
 
     machine_destroy(m);

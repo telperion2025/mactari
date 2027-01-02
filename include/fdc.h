@@ -14,6 +14,7 @@
 #define STX_SECTOR_DELETED  0x20
 #define STX_SECTOR_FUZZY    0x80
 #define STX_NO_FUZZY        0xFFFFFFFFu
+#define STX_NO_TIMING       0xFFFFFFFFu
 
 /* STX track-record flags (header word at offset 10) */
 #define STX_TRACK_SECTORS   0x01   /* sector descriptor block present */
@@ -32,6 +33,11 @@ typedef struct StxSectorMeta {
     uint16_t id_crc;     /* big-endian in the file */
     uint16_t bit_pos;    /* ID field bit position within the track */
     uint8_t  id_valid;   /* 1 when a descriptor carried this sector */
+    /* variable bit rate (DEVLOG §25): whole-sector read time in us
+     * (0 = standard 32 us/byte) and word offset into Fdc.stx_timing []
+     * for the per-16-byte-block timing table, or STX_NO_TIMING */
+    uint16_t read_time;
+    uint32_t timing_off;
 } StxSectorMeta;
 
 /* Per-track STX info (host state, indexed cyl*geom_heads + side) */
@@ -93,6 +99,8 @@ typedef struct Fdc {
     uint32_t       stx_raw_count[2];
     uint8_t       *stx_track_blob[2]; /* raw MFM track images */
     uint32_t       stx_track_blob_size[2];
+    uint16_t      *stx_timing[2];     /* per-16-byte-block timing tables (host endian) */
+    uint32_t       stx_timing_size[2];/* in words */
     int            dma_next_sector;   /* READ ADDRESS: ID field being streamed */
 } Fdc;
 

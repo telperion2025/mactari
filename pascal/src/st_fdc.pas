@@ -43,6 +43,16 @@ implementation
 uses
   SysUtils, BaseUnix;   { GetTempDir/DeleteFile/IntToStr, fpGetPid }
 
+const
+  { Default timing table for revision-0 files (Hatari TimingDataDefault,
+    Macrodos): 1 unit = 32 FDC cycles + 28 per 16-byte block, so
+    $7f/$80 is a standard block (4092-4124 cycles) }
+  stx_timing_default: array[0..31] of Word = (
+    $7f,$7f,$7f,$7f,$7f,$7f,$7f,$7f,
+    $85,$85,$85,$85,$85,$85,$85,$85,
+    $79,$79,$79,$79,$79,$79,$79,$79,
+    $7f,$7f,$7f,$7f,$7f,$7f,$7f,$7f);
+
 var
   msa_counter: Integer = 0;
   stx_counter: Integer = 0;
@@ -350,6 +360,12 @@ begin
     f^.stx_track_blob[drive] := nil;
   end;
   f^.stx_track_blob_size[drive] := 0;
+  if f^.stx_timing[drive] <> nil then
+  begin
+    FreeMem(f^.stx_timing[drive]);
+    f^.stx_timing[drive] := nil;
+  end;
+  f^.stx_timing_size[drive] := 0;
   f^.dma_next_sector := 0;
   f^.present[drive] := 0;
   f^.img_readonly[drive] := 0;
@@ -370,14 +386,16 @@ var
   rec_size, fuzzy, off: LongWord;
   fuzzy_needed, fuzzy_total, fuzzy_base, fuzzy_cur: LongWord;
   raw_total, raw_base: LongWord;
+  timing_words_total, timing_base, default_timing_off: LongWord;
+  max_end, track_timing_words: LongWord;
   data_area, src, dest: Integer;
   track_data: Int64;
-  hdr, img_size: Integer;
-  any_meta, saw_descr, saw_raw, simple: Boolean;
+  hdr, img_size, img_hdr, revision: Integer;
+  any_meta, saw_descr, saw_raw, saw_rev0_timing, simple: Boolean;
   tmp: string;
   meta: PStxSectorMeta;
   ti: PStxTrackInfo;
-  idx: LongWord;
+  idx, tbase: LongWord;
 
   procedure fail;
   begin
@@ -411,6 +429,12 @@ var
       f^.stx_track_blob[drive] := nil;
     end;
     f^.stx_track_blob_size[drive] := 0;
+    if f^.stx_timing[drive] <> nil then
+    begin
+      FreeMem(f^.stx_timing[drive]);
+      f^.stx_timing[drive] := nil;
+    end;
+    f^.stx_timing_size[drive] := 0;
   end;
 
 begin
@@ -418,7 +442,9 @@ begin
   Result := -1;
   spt := 0; heads := 0; tracks := 0;
   any_meta := False; saw_descr := False; saw_raw := False;
+  saw_rev0_timing := False;
   fuzzy_needed := 0; fuzzy_total := 0; raw_total := 0;
+  timing_words_total := 0; default_timing_off := 0; revision := 0;
   Assign(fin, path);
   {$I-} Reset(fin, 1); {$I+}
   if IOResult <> 0 then Exit;
@@ -437,6 +463,7 @@ begin
     Exit;
   track_count := buf[10];
   if track_count < 1 then Exit;
+  revision := buf[11];
 
   { pass 1: validate every track record and compute the geometry }
   p := 16;
@@ -450,6 +477,8 @@ begin
     mfm_size := stx_u16(buf, p + 12);
     cyl := buf[p + 14] and $7F;
     side := buf[p + 14] shr 7;
+    max_end := 0; track_timing_words := 0;
+    img_hdr := 0; img_size := 0;
     if (rec_size < 16) or (Int64(p) + Int64(rec_size) > Int64(size)) then
     begin
       WriteLn(StdErr, 'stx: track record ', t, ': bad record size');
@@ -482,8 +511,8 @@ begin
       fuzzy_total := fuzzy_total + fuzzy;
       if (flags and STX_TRACK_IMAGE) <> 0 then
       begin
-        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then hdr := 4 else hdr := 2;
-        if track_data + hdr > Int64(p) + Int64(rec_size) then
+        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then img_hdr := 4 else img_hdr := 2;
+        if track_data + img_hdr > Int64(p) + Int64(rec_size) then
         begin
           WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
             ': image header outside record');
@@ -493,7 +522,7 @@ begin
           img_size := stx_u16(buf, Integer(track_data) + 2)
         else
           img_size := stx_u16(buf, Integer(track_data));
-        if track_data + hdr + img_size > Int64(p) + Int64(rec_size) then
+        if track_data + img_hdr + img_size > Int64(p) + Int64(rec_size) then
         begin
           WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
             ': track image outside record');
@@ -518,12 +547,10 @@ begin
           if (snum >= 1) and (snum <= 32) and (snum > spt) then spt := snum;
           Continue;
         end;
+        off := stx_u32(buf, p + 16 + s * 16);
+        if off + ST_SECTOR > max_end then max_end := off + ST_SECTOR;
         if (sflags and STX_SECTOR_TIMING) <> 0 then
-        begin
-          WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
-            ': timing record not supported');
-          Exit;
-        end;
+          track_timing_words := track_timing_words + ST_SECTOR div 16;
         if scode <> 2 then
         begin
           WriteLn(StdErr, 'stx: track ', cyl, ' side ', side, ' sector ', snum,
@@ -542,6 +569,29 @@ begin
         if (sflags and STX_SECTOR_FUZZY) <> 0 then
           fuzzy_needed := fuzzy_needed + ST_SECTOR;
         end;
+      end;
+      if track_timing_words <> 0 then
+      begin
+        { Hatari: timings live after the sector data
+          (pTrackData + MaxOffsetSectorEnd), or just after the track
+          image when all sector data sits inside it }
+        if track_data + max_end < track_data + img_hdr + img_size then
+          hdr := img_hdr + img_size
+        else
+          hdr := Integer(max_end);
+        if revision = 2 then
+        begin
+          if track_data + hdr + 4 + Int64(track_timing_words) * 2 >
+             Int64(p) + Int64(rec_size) then
+          begin
+            WriteLn(StdErr, 'stx: track ', cyl, ' side ', side,
+              ': timing data outside record');
+            Exit;
+          end;
+          timing_words_total := timing_words_total + track_timing_words;
+        end
+        else
+          saw_rev0_timing := True; { fixed default table (Hatari) }
       end;
     end
     else
@@ -584,7 +634,10 @@ begin
     FillChar(f^.stx_meta[drive][0],
       Integer(f^.stx_meta_count[drive]) * SizeOf(StxSectorMeta), 0);
     for i := 0 to Integer(f^.stx_meta_count[drive]) - 1 do
+    begin
       f^.stx_meta[drive][i].fuzzy_off := STX_NO_FUZZY;
+      f^.stx_meta[drive][i].timing_off := STX_NO_TIMING;
+    end;
   end;
   if fuzzy_total <> 0 then
   begin
@@ -617,6 +670,24 @@ begin
       Exit;
     end;
   end;
+  if (timing_words_total <> 0) or saw_rev0_timing then
+  begin
+    GetMem(f^.stx_timing[drive], PtrInt(timing_words_total +
+      LongWord(32 * Ord(saw_rev0_timing))) * SizeOf(Word));
+    f^.stx_timing_size[drive] := timing_words_total +
+      LongWord(32 * Ord(saw_rev0_timing));
+    if f^.stx_timing[drive] = nil then
+    begin
+      free_meta;
+      Exit;
+    end;
+    if saw_rev0_timing then
+    begin
+      default_timing_off := timing_words_total;
+      Move(stx_timing_default[0], f^.stx_timing[drive][default_timing_off],
+        SizeOf(stx_timing_default));
+    end;
+  end;
 
   { pass 2: decode into a temp file in absolute .ST layout }
   tmp := stx_tmpname(drive);
@@ -630,6 +701,7 @@ begin
 
   fuzzy_base := 0;
   raw_base := 0;
+  timing_base := 0;
   p := 16;
   for t := 0 to track_count - 1 do
   begin
@@ -641,6 +713,8 @@ begin
     cyl := buf[p + 14] and $7F;
     side := buf[p + 14] shr 7;
     simple := (sector_count > 0) and ((flags and STX_TRACK_SECTORS) = 0);
+    max_end := 0; track_timing_words := 0;
+    img_hdr := 0; img_size := 0;
     fuzzy_cur := 0;
     track_data := Int64(p) + 16 + Int64(sector_count) * 16 + Int64(fuzzy);
     data_area := Integer(track_data);
@@ -656,7 +730,7 @@ begin
     begin
       if (flags and STX_TRACK_IMAGE) <> 0 then
       begin
-        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then hdr := 4 else hdr := 2;
+        if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then img_hdr := 4 else img_hdr := 2;
         if (flags and STX_TRACK_IMAGE_SYNC) <> 0 then
           img_size := stx_u16(buf, Integer(track_data) + 2)
         else
@@ -671,10 +745,11 @@ begin
             ti^.sync_pos := 0;
         end;
         if (f^.stx_track_blob[drive] <> nil) and (img_size <> 0) then
-          Move(buf[Integer(track_data) + hdr],
+          Move(buf[Integer(track_data) + img_hdr],
             f^.stx_track_blob[drive][raw_base], img_size);
         raw_base := raw_base + LongWord(img_size);
-        data_area := Integer(track_data) + hdr + img_size;
+        { NB: descriptor DataOffsets are relative to track_data (Pasti
+          doc), so sector data may sit inside or after the image }
       end;
       if (f^.stx_fuzzy[drive] <> nil) and (fuzzy <> 0) then
         Move(buf[p + 16 + sector_count * 16], f^.stx_fuzzy[drive][fuzzy_base], fuzzy);
@@ -701,6 +776,7 @@ begin
             Word(buf[p + 16 + s * 16 + 13]);
           meta^.bit_pos := stx_u16(buf, p + 16 + s * 16 + 4);
           meta^.id_valid := 1;
+          meta^.read_time := stx_u16(buf, p + 16 + s * 16 + 6);
         end;
         if (sflags and STX_SECTOR_RNF) <> 0 then
         begin
@@ -722,6 +798,9 @@ begin
           end;
         end;
         off := stx_u32(buf, p + 16 + s * 16);
+        if off + ST_SECTOR > max_end then max_end := off + ST_SECTOR;
+        if (sflags and STX_SECTOR_TIMING) <> 0 then
+          track_timing_words := track_timing_words + ST_SECTOR div 16;
         if Int64(data_area) + Int64(off) + ST_SECTOR >
            Int64(p) + Int64(rec_size) then
         begin
@@ -745,6 +824,45 @@ begin
         dest := ((cyl * heads + side) * spt + s) * ST_SECTOR;
         Seek(fout, dest);
         BlockWrite(fout, buf[src], ST_SECTOR);
+      end;
+    end;
+    if (not simple) and (track_timing_words <> 0) then
+    begin
+      { timing table location (Hatari): after the sector data, or just
+        after the track image when all sector data sits inside it }
+      if track_data + max_end < track_data + img_hdr + img_size then
+        hdr := img_hdr + img_size
+      else
+        hdr := Integer(max_end);
+      if revision = 2 then
+      begin
+        tbase := timing_base;
+        for i := 0 to Integer(track_timing_words) - 1 do
+          f^.stx_timing[drive][timing_base + LongWord(i)] :=
+            (Word(buf[Integer(track_data) + hdr + 4 + i * 2]) shl 8) or
+            Word(buf[Integer(track_data) + hdr + 4 + i * 2 + 1]);
+        timing_base := timing_base + track_timing_words;
+      end
+      else
+        tbase := default_timing_off; { shared rev-0 table }
+      for s := 0 to sector_count - 1 do
+      begin
+        sflags := buf[p + 16 + s * 16 + 14];
+        snum := buf[p + 16 + s * 16 + 10];
+        if ((sflags and STX_SECTOR_RNF) <> 0) or
+           ((sflags and STX_SECTOR_TIMING) = 0) then Continue;
+        meta := nil;
+        if (f^.stx_meta[drive] <> nil) and (snum >= 1) and (snum <= spt) then
+        begin
+          idx := LongWord(cyl * heads + side) * LongWord(spt) + LongWord(snum - 1);
+          if idx < f^.stx_meta_count[drive] then
+            meta := @f^.stx_meta[drive][idx];
+        end;
+        if meta <> nil then
+        begin
+          meta^.timing_off := tbase;
+          tbase := tbase + ST_SECTOR div 16;
+        end;
       end;
     end;
     if not simple then fuzzy_base := fuzzy_base + fuzzy;
@@ -1163,6 +1281,63 @@ begin
   if i < 6 then Result := id[i] else Result := 0;
 end;
 
+{ round a / 2^shift to nearest, ties to even (C rint semantics, kept in
+  integer arithmetic so C and Pascal agree bit-for-bit) }
+function rint_shr(a: LongWord; shift: Integer): LongWord;
+var
+  q, r, half: LongWord;
+begin
+  q := a shr shift;
+  r := a and ((LongWord(1) shl shift) - 1);
+  half := LongWord(1) shl (shift - 1);
+  if r > half then Inc(q)
+  else if r = half then q := q + (q and 1);
+  Result := q;
+end;
+
+{ CPU cycles for the gap before byte idx of the current sector read:
+  per-16-byte-block timing table when the descriptor carries one
+  (Hatari: block cycles = word * 32 + 28, distributed over the block
+  with rint rounding), else the whole-sector ReadTime (us), else the
+  standard 32 us/byte }
+function fdc_sector_byte_delay(m: PMachine; idx: LongWord): QWord;
+var
+  f: PFdc;
+  meta: PStxSectorMeta;
+  delay_fdc, w, b, total: LongWord;
+  cpu: QWord;
+begin
+  f := @m^.fdc;
+  if idx >= ST_SECTOR then
+  begin
+    Result := fdc_byte_cycles(m);
+    Exit;
+  end;
+  meta := stx_meta_find(f, f^.cur_drive, f^.track, f^.cur_side, f^.sector);
+  if (meta <> nil) and (meta^.timing_off <> STX_NO_TIMING) and
+     (meta^.timing_off + (idx shr 4) < f^.stx_timing_size[f^.cur_drive]) then
+  begin
+    w := idx and 15;
+    b := LongWord(f^.stx_timing[f^.cur_drive][meta^.timing_off + (idx shr 4)])
+         * 32 + 28;
+    delay_fdc := rint_shr(b * (w + 1), 4) - rint_shr(b * w, 4);
+  end
+  else if (meta <> nil) and (meta^.read_time <> 0) then
+  begin
+    total := LongWord(meta^.read_time) * 8; { us -> FDC cycles at 8 MHz }
+    delay_fdc := rint_shr(total * (idx + 1), 9) - rint_shr(total * idx, 9);
+  end
+  else
+  begin
+    Result := fdc_byte_cycles(m);
+    Exit;
+  end;
+  { FDC cycles at 8 MHz -> CPU cycles (1 FDC cycle = 0.125 us) }
+  cpu := Trunc(delay_fdc * 0.125e-6 * fdc_cpu_hz(m) + 0.5);
+  if cpu = 0 then cpu := 1;
+  Result := cpu;
+end;
+
 procedure fdc_do_read_track(m: PMachine);
 var
   f: PFdc;
@@ -1545,7 +1720,13 @@ begin
   f := @m^.fdc;
   if (f^.dma_active <> 0) and (m^.cycles >= f^.byte_cycle) then
   begin
-    f^.byte_cycle := m^.cycles + fdc_byte_cycles(m); { 32 us per byte }
+    if ((f^.cmd and $F0) = $80) or ((f^.cmd and $F0) = $90) then
+      { gap before the next byte of a sector read (variable bit rate
+        when the descriptor carries timing info) }
+      f^.byte_cycle := m^.cycles + fdc_sector_byte_delay(m,
+        LongWord(ST_SECTOR - f^.sector_bytes_left) + 1)
+    else
+      f^.byte_cycle := m^.cycles + fdc_byte_cycles(m); { 32 us per byte }
     if f^.dma_dir = 0 then
     begin
       b := 0;
