@@ -176,10 +176,226 @@ done:
     return 0;
 }
 
+/* ---- STX (Pasti) image support ----
+ * Format (all multi-byte values little-endian):
+ *   file header (16 bytes): "RSY\0" magic, word version (3), word tool
+ *   (1 = Pasti, $CC = Discovery Cartridge), word reserved, byte track
+ *   record count, byte revision (0/2), long reserved
+ *   then one track record per track+side, advanced by the record size:
+ *     track header (16 bytes): long record size (whole record), long
+ *     fuzzy mask size, word sector count, word flags (bit 0 = sector
+ *     descriptors present, bit 6 = raw MFM track image present, bit 7 =
+ *     track image has a sync word), word track length, byte track number
+ *     (bit 7 = side), byte type
+ *     simple track (flags bit 0 clear, no track image): the sector data
+ *     follows the header directly, sectorCount x 512 bytes, sectors
+ *     1..N in order (the ".ST-like" layout Pasti writes for plain disks)
+ *     complex track (flags bit 0 set): sectorCount 16-byte sector
+ *     descriptors, then the optional fuzzy mask, then the sector data
+ *     area; each descriptor: long data offset (relative to the data
+ *     area), word bit position, word read time, byte address track,
+ *     byte address head, byte sector number, byte size code
+ *     (sector size = 128 << code), word CRC, byte flags (bit 7 = fuzzy
+ *     bytes, bit 5 = deleted, bit 4 = record not found, bit 3 = CRC
+ *     error, bit 0 = timing record follows), byte reserved
+ * The decoded image is written to an anonymous tmpfile in absolute
+ * .ST layout and is read-only: writes get the WD1772 write-protect
+ * error.  Protection features this emulator cannot represent (raw
+ * track images, fuzzy masks/bytes, deleted/RNF/CRC-error sectors,
+ * non-512-byte sectors, timing records) are rejected with a clear
+ * error on stderr. */
+static uint16_t stx_u16(const uint8_t *p) {
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+static uint32_t stx_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int stx_open(Machine *m, int drive, const char *path) {
+    Fdc *f = &m->fdc;
+    FILE *in = NULL, *out = NULL;
+    uint8_t *buf = NULL;
+    long size;
+    size_t p;
+    int track_count, t, rc = -1;
+    int spt = 0, heads = 0, tracks = 0;
+
+    in = fopen(path, "rb");
+    if (!in) return -1;
+    if (fseek(in, 0, SEEK_END) != 0 || (size = ftell(in)) < 0 ||
+        fseek(in, 0, SEEK_SET) != 0) goto done;
+    if (size < 16 || size > 32 * 1024 * 1024) goto done;
+    buf = malloc((size_t)size);
+    if (!buf || fread(buf, 1, (size_t)size, in) != (size_t)size) goto done;
+    if (memcmp(buf, "RSY\0", 4) != 0) goto done;
+    track_count = buf[10];
+    if (track_count < 1) goto done;
+
+    /* pass 1: validate every track record and compute the geometry */
+    p = 16;
+    for (t = 0; t < track_count; t++) {
+        uint32_t rec_size, fuzzy;
+        uint16_t sector_count, flags;
+        int cyl, side;
+        uint16_t s;
+        if (p + 16 > (size_t)size) goto done;
+        rec_size = stx_u32(buf + p);
+        fuzzy = stx_u32(buf + p + 4);
+        sector_count = stx_u16(buf + p + 8);
+        flags = stx_u16(buf + p + 10);
+        cyl = buf[p + 14] & 0x7F;
+        side = buf[p + 14] >> 7;
+        if (rec_size < 16 || p + rec_size > (size_t)size) {
+            fprintf(stderr, "stx: track record %d: bad record size\n", t);
+            goto done;
+        }
+        if (flags & 0x40) {
+            fprintf(stderr, "stx: track %d side %d: raw track image not supported\n",
+                    cyl, side);
+            goto done;
+        }
+        if (fuzzy) {
+            fprintf(stderr, "stx: track %d side %d: fuzzy mask not supported\n",
+                    cyl, side);
+            goto done;
+        }
+        if (cyl + 1 > tracks) tracks = cyl + 1;
+        if (side + 1 > heads) heads = side + 1;
+        if (flags & 1) {
+            /* complex track: validate the sector descriptors */
+            if (p + 16 + (size_t)sector_count * 16 > p + rec_size) {
+                fprintf(stderr, "stx: track %d side %d: descriptors outside record\n",
+                        cyl, side);
+                goto done;
+            }
+            for (s = 0; s < sector_count; s++) {
+                const uint8_t *d = buf + p + 16 + s * 16;
+                uint8_t sflags = d[14], scode = d[11];
+                int snum = d[10];
+                if (sflags & 0x80) {
+                    fprintf(stderr, "stx: track %d side %d sector %d: fuzzy bytes not supported\n",
+                            cyl, side, snum);
+                    goto done;
+                }
+                if (sflags & 0x20) {
+                    fprintf(stderr, "stx: track %d side %d sector %d: deleted sector not supported\n",
+                            cyl, side, snum);
+                    goto done;
+                }
+                if (sflags & 0x10) {
+                    fprintf(stderr, "stx: track %d side %d sector %d: record-not-found not supported\n",
+                            cyl, side, snum);
+                    goto done;
+                }
+                if (sflags & 0x08) {
+                    fprintf(stderr, "stx: track %d side %d sector %d: CRC error not supported\n",
+                            cyl, side, snum);
+                    goto done;
+                }
+                if (sflags & 0x01) {
+                    fprintf(stderr, "stx: track %d side %d sector %d: timing record not supported\n",
+                            cyl, side, snum);
+                    goto done;
+                }
+                if (scode != 2) {
+                    fprintf(stderr, "stx: track %d side %d sector %d: size code %d not supported (need 512-byte sectors)\n",
+                            cyl, side, snum, scode);
+                    goto done;
+                }
+                if (snum < 1 || snum > 32) {
+                    fprintf(stderr, "stx: track %d side %d: bad sector number %d\n",
+                            cyl, side, snum);
+                    goto done;
+                }
+                if (snum > spt) spt = snum;
+            }
+        } else {
+            /* simple track: sectorCount x 512 bytes follow the header */
+            if (sector_count > 32 ||
+                rec_size < 16 + (uint32_t)sector_count * ST_SECTOR) {
+                fprintf(stderr, "stx: track %d side %d: bad simple track layout\n",
+                        cyl, side);
+                goto done;
+            }
+            if (sector_count > spt) spt = sector_count;
+        }
+        p += rec_size;
+    }
+    if (spt < 1 || heads < 1 || tracks < 1) {
+        fprintf(stderr, "stx: no decodable sectors\n");
+        goto done;
+    }
+
+    /* pass 2: decode into a tmpfile in absolute .ST layout */
+    out = tmpfile();
+    if (!out) goto done;
+    {
+        uint8_t zero[512] = { 0 };
+        long total = (long)tracks * heads * spt * ST_SECTOR;
+        long i;
+        for (i = 0; i < total / ST_SECTOR; i++)
+            if (fwrite(zero, 1, ST_SECTOR, out) != ST_SECTOR) goto done;
+    }
+    p = 16;
+    for (t = 0; t < track_count; t++) {
+        uint32_t rec_size = stx_u32(buf + p);
+        uint16_t sector_count = stx_u16(buf + p + 8);
+        uint16_t flags = stx_u16(buf + p + 10);
+        int cyl = buf[p + 14] & 0x7F;
+        int side = buf[p + 14] >> 7;
+        uint16_t s;
+        if (flags & 1) {
+            size_t data_area = p + 16 + (size_t)sector_count * 16;
+            for (s = 0; s < sector_count; s++) {
+                const uint8_t *d = buf + p + 16 + s * 16;
+                uint32_t off = stx_u32(d);
+                int snum = d[10];
+                size_t src = data_area + off;
+                long dest = ((long)(cyl * heads + side) * spt + (snum - 1)) * ST_SECTOR;
+                if (src + ST_SECTOR > p + rec_size) {
+                    fprintf(stderr, "stx: track %d side %d sector %d: data outside record\n",
+                            cyl, side, snum);
+                    goto done;
+                }
+                if (fseek(out, dest, SEEK_SET) != 0 ||
+                    fwrite(buf + src, 1, ST_SECTOR, out) != ST_SECTOR) goto done;
+            }
+        } else {
+            for (s = 0; s < sector_count; s++) {
+                size_t src = p + 16 + (size_t)s * ST_SECTOR;
+                long dest = ((long)(cyl * heads + side) * spt + s) * ST_SECTOR;
+                if (fseek(out, dest, SEEK_SET) != 0 ||
+                    fwrite(buf + src, 1, ST_SECTOR, out) != ST_SECTOR) goto done;
+            }
+        }
+        p += rec_size;
+    }
+    rc = 0;
+
+done:
+    if (in) fclose(in);
+    free(buf);
+    if (rc != 0) {
+        if (out) fclose(out);
+        return -1;
+    }
+    f->img[drive] = out;
+    strncpy(f->img_name[drive], path, 511);
+    f->img_name[drive][511] = 0;
+    f->geom_spt[drive] = spt;
+    f->geom_heads[drive] = heads;
+    f->geom_tracks[drive] = tracks;
+    f->present[drive] = 1;
+    f->img_readonly[drive] = 1;
+    return 0;
+}
+
 int fdc_open_image(Machine *m, int drive, const char *path) {
     Fdc *f = &m->fdc;
     FILE *img;
-    uint8_t magic[2];
+    uint8_t magic[4];
+    size_t n;
     if (drive < 0 || drive > 1) return -1;
     if (f->img[drive]) { fclose(f->img[drive]); f->img[drive] = NULL; }
     f->present[drive] = 0;
@@ -188,10 +404,15 @@ int fdc_open_image(Machine *m, int drive, const char *path) {
     img = fopen(path, "r+b");
     if (!img) img = fopen(path, "rb");
     if (!img) return -1;
-    /* MSA auto-detect by magic $0E0F (same convention as other emulators) */
-    if (fread(magic, 1, 2, img) == 2 && magic[0] == 0x0E && magic[1] == 0x0F) {
+    /* format auto-detect by magic (same convention as other emulators) */
+    n = fread(magic, 1, 4, img);
+    if (n >= 2 && magic[0] == 0x0E && magic[1] == 0x0F) {
         fclose(img);
         return msa_open(m, drive, path);
+    }
+    if (n == 4 && memcmp(magic, "RSY\0", 4) == 0) {
+        fclose(img);
+        return stx_open(m, drive, path);
     }
     rewind(img);
     f->img[drive] = img;
