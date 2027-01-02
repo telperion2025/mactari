@@ -5,6 +5,23 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* STX (Pasti) sector descriptor flags — bits 3/4/5 map directly onto
+ * WD1772 status register bits (CRC error / record not found / deleted
+ * data mark); bits 0 and 7 are format-only (timing record, fuzzy). */
+#define STX_SECTOR_TIMING   0x01
+#define STX_SECTOR_CRC      0x08
+#define STX_SECTOR_RNF      0x10
+#define STX_SECTOR_DELETED  0x20
+#define STX_SECTOR_FUZZY    0x80
+#define STX_NO_FUZZY        0xFFFFFFFFu
+
+/* Per-sector protection metadata for STX images (host state: rebuilt
+ * from img_name on state load, NOT serialized — no format change). */
+typedef struct StxSectorMeta {
+    uint8_t  flags;      /* STX_SECTOR_* bits */
+    uint32_t fuzzy_off;  /* byte offset into Fdc.stx_fuzzy[], or STX_NO_FUZZY */
+} StxSectorMeta;
+
 typedef struct Fdc {
     /* WD1772 state */
     uint8_t cmd, status, track, sector, data;
@@ -45,6 +62,12 @@ typedef struct Fdc {
     int      pending_cmd;
     int      sector_bytes_left;
     uint64_t byte_cycle;
+    /* STX protection metadata per drive (NULL for plain images);
+     * indexed ((cyl*geom_heads + side)*geom_spt + sector-1) */
+    StxSectorMeta *stx_meta[2];
+    uint32_t       stx_meta_count[2];
+    uint8_t       *stx_fuzzy[2];      /* fuzzy mask blob */
+    uint32_t       stx_fuzzy_size[2];
 } Fdc;
 
 #define ST_SECTOR_SIZE 512
@@ -75,6 +98,8 @@ void fdc_tick(struct Machine *m);
 void fdc_advance(struct Machine *m, uint64_t cpu_cycles); /* bulk */
 void fdc_set_porta(struct Machine *m, uint8_t porta); /* PSG port A: drive/side select */
 int  fdc_open_image(struct Machine *m, int drive, const char *path);
+/* Close any image on a drive and free its STX protection metadata. */
+void fdc_unload_image(struct Machine *m, int drive);
 int  fdc_open_hd(struct Machine *m, const char *path);
 /* eject a floppy at runtime (host/disk-UI command): closes the image,
  * clears present, aborts any in-progress DMA on that drive */

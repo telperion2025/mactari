@@ -379,8 +379,7 @@ static int state_parse(Machine *m, const uint8_t *buf, size_t len) {
     /* re-open images before loading scalars (open detects geometry, which
        the saved scalars then overwrite with the authoritative values) */
     for (int i = 0; i < 2; i++) {
-        if (d->img[i]) { fclose(d->img[i]); d->img[i] = NULL; }
-        d->present[i] = 0;
+        fdc_unload_image(m, i);   /* also frees STX protection metadata */
         if (img_name[i][0] && img_pos[i] != U64_NONE) {
             if (fdc_open_image(m, i, img_name[i]) == 0 && d->img[i]) {
                 fseek(d->img[i], (long)img_pos[i], SEEK_SET);
