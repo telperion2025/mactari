@@ -68,17 +68,22 @@ clean:
 SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
 SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null || echo -lSDL2)
 GUI_SRC    := $(wildcard gui/*.c)
-GUI_OBJ    := $(patsubst gui/%.c,build/gui_%.o,$(GUI_SRC))
+# GUI objects live in build/gui/ so the tools/*/Makefiles that wildcard
+# $(EMU_DIR)/build/*.o never pick them up.
+GUI_OBJ    := $(patsubst gui/%.c,build/gui/%.o,$(GUI_SRC))
 
 gui: build/st-emu-sdl
 
-build/st-emu-sdl: $(filter-out build/main.o,$(OBJ)) $(GUI_OBJ) build/main_gui.o
+build/st-emu-sdl: $(filter-out build/main.o,$(OBJ)) $(GUI_OBJ) build/gui/main.o
 	$(CC) $(CFLAGS) $(LDFLAGS_EXTRA) -o $@ $^ $(SDL_LIBS)
 
-build/main_gui.o: src/main.c | build
+build/gui/main.o: src/main.c | build/gui
 	$(CC) $(CFLAGS) -DHAVE_SDL2 -Igui $(SDL_CFLAGS) -c -o $@ $<
 
-build/gui_%.o: gui/%.c | build
+build/gui/%.o: gui/%.c | build/gui
 	$(CC) $(CFLAGS) -Igui $(SDL_CFLAGS) -c -o $@ $<
+
+build/gui:
+	mkdir -p build/gui
 
 .PHONY: all test demos clean gui
